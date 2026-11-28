@@ -40,5 +40,5 @@ where options are declared uses an evaluated compiler and linker comparison for 
 profile change records its native builds and the applicable test results at their actual source. Qualification runs
 on the target's native architecture. An ARM64 build on x64 supplies the ARM64 compilation result.
 
-The [RedHome convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/Specs/Plans/WIP/Convergence_2026-11-17.md)
+The [RedHome convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/wiki/Working-From-RedHome.md#plan-and-owner-decisions)
 records the remaining preprocessor, sanitizer, host-selection, analysis and shared-policy adoption work.
