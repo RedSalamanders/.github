@@ -5,7 +5,7 @@ Policy version: 1. Status: normative for every command listed below.
 Some product commands exist once, here, and every product runs the same implementation from its pinned engine. The
 product keeps a file with the command's name and parameters (a shim) so that its scripts, documentation and habits do
 not change; the shim only binds to the engine. This is how the RedSalamanders convergence plan removes the forked
-copies of shared tooling (RedHome `Specs/Plans/WIP/Convergence_2026-11-17.md`, Phase 5).
+copies of shared tooling (RedHome [convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/wiki/Working-From-RedHome.md#plan-and-owner-decisions), Phase 5).
 
 ## Shim contract
 

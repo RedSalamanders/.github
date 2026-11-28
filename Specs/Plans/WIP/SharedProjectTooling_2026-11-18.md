@@ -9,7 +9,7 @@ Prepared: 2026-11-18 at engine `a094b2ea66fc6fd7a8933488a71dacda262903a4`.
 Scope: `RedSalamanders/.github` and the product copies of shared tooling in `DxUi`, `RedSalamander`, `RedXe`,
 `RedPrism`, `RedTilde` and `RedMonitor`.
 
-- **Driver**: RedHome [convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/Specs/Plans/WIP/Convergence_2026-11-17.md),
+- **Driver**: RedHome [convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/wiki/Working-From-RedHome.md#plan-and-owner-decisions),
   Phase 5 (steps CV-5-01 to CV-5-07, register rows E and F). That plan owns the order and the gates; this one owns the
   engine design.
 - **Contract**: [Specs/ProjectCommands.md](../../ProjectCommands.md) (the shim contract and every command it lists).
