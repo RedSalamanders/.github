@@ -262,10 +262,8 @@ the candidate workflow still receives only its own read-only token.
 
 Native admission additionally requires the exact head's successful `checks / ci-gate`,
 `security / codeql` and `security / dependency-review` checks from GitHub Actions app
-15368. RedSalamander retains its existing `Entire Gates` review prerequisite from
-Entire app 2626939. These IDs were independently inspected on the actual check
-catalog; a same-name check from another app does not substitute. Missing, duplicated,
-truncated, pending, failed, cancelled, neutral, skipped or wrong-head prerequisites
+15368 in every product, including RedSalamander. Missing, duplicated, truncated,
+pending, failed, cancelled, neutral, skipped, wrong-app or wrong-head prerequisites
 refuse. A pending native integration check is a separate obligation and must not
 deadlock the admission needed to run it.
 

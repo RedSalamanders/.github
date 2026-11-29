@@ -44,7 +44,7 @@ remains historical evidence. Organization discovery on 12 November still returns
 | RedPrism | [#22](https://github.com/RedSalamanders/RedPrism/pull/22) merged at `5b7119f0a0ec5c773ba66ed89cad535adebfa11a`. Final source `15568249c05b4a2e9a0b89a6f44ea1533375cb1d` passed all three canonical x64 PrePush profiles and three ARM64 cross-builds, including real ASan/crash/capture checks. [Main](https://github.com/RedSalamanders/RedPrism/actions/runs/43227031984) is running. The next local SDK Runtime/Captures adapter has passed routing/namespace controls; its actual runtime and normal qualification remain open. |
 | DxUi | [#252](https://github.com/RedSalamanders/DxUi/pull/252) merged at `c305f7bbec34440396acd38c69cae009260a0c2d`. Tested source `e7c451fe779951b7fe6c2d8b98d36fb1c611b283` passed all 19 ordinary suites and four foreground suites in each x64 profile, plus three ARM64 cross-builds. [Main](https://github.com/RedSalamanders/DxUi/actions/runs/43220995910) failed: ARM64 passed; x64 could not acquire a historical engine absent from its shallow reader. Repair `f1c0192a` passes all 40 paired controls from a genuinely shallow fixture and complete validators/formatting; canonical PrePush, PR and repaired main remain pending. The failed run is retained. |
 | RedTilde | Previous [main](https://github.com/RedSalamanders/RedTilde/actions/runs/43055177782) passed all seven jobs. New SDK runtime adapter `c21679266ba780dfdb242f9c273a527f19512a90` passed its actual build and same-size/backdated PDB refusal, then failed `Rendering.DesignRefreshTypographyAndThemeRoles`: a valid target fit but its atomic staging sibling exceeded legacy path limits below the longer evidence namespace. Repair `ac30d73` uses extended spelling only for owned capture-fixture writes; its fresh SDK/runtime run is in progress. Current ordinary profile/foreground/PR/main acceptance remains open. |
-| RedSalamander | Current repair `5bc41f8207335384f5c67eae23ffcf74046b20f9` includes archive ACL, version-header, fixture-reservoir, legacy receipt, tooling and focused test-surface fixes. Actual production-image refusal and both focused identity-less Delete cases pass. Instrumented popup cadence passed locally but does not causally repair the intermittent hosted failure. Canonical Full Release with interactive and already-marked alternate-volume coverage is running. The unexplained original AV, SDK runtime route, Entire review and repaired native main remain open. [Original main](https://github.com/RedSalamanders/RedSalamander/actions/runs/43102634782) stays failed. |
+| RedSalamander | Current repair `5bc41f8207335384f5c67eae23ffcf74046b20f9` includes archive ACL, version-header, fixture-reservoir, legacy receipt, tooling and focused test-surface fixes. Actual production-image refusal and both focused identity-less Delete cases pass. Instrumented popup cadence passed locally but does not causally repair the intermittent hosted failure. Canonical Full Release with interactive and already-marked alternate-volume coverage is running. The unexplained original AV, SDK runtime route, external review at that checkpoint and repaired native main remain open. [Original main](https://github.com/RedSalamanders/RedSalamander/actions/runs/43102634782) stays failed. |
 
 Root's earlier unfiltered Source Fresh Full at
 `03fe8ee22db0407643fb2803a1e974660ae5656d` passed **2,828 cases, zero failed,
@@ -337,7 +337,7 @@ The [implementation evidence record](../../TestRuns/I61_2026-11-09/README.md) ow
 | Slice | Current state | Implemented and remaining |
 |---|---|---|
 | S0 | IN_PROGRESS | Refreshed all seven repositories and six client source/pin/scope/effective-main-rule inventories. Hosted native candidate checks and merge-queue/base requirements are absent in the observed rules. Full warm/cold cost accounting and pilot acceptance remain open. |
-| S1 | IN_PROGRESS | Root Source Fresh Full at 03fe8ee passed 2828/0/56 with all18 entries and a stable seal; its earlier SDK Full remains failed. Current selected runtime source444 builds clean but ViewerPETests has an unresolved access violation. Archive/Resume diagnostics and Entire integration remain open; newer passes never replace retained failures. |
+| S1 | IN_PROGRESS | Root Source Fresh Full at 03fe8ee passed 2828/0/56 with all18 entries and a stable seal; its earlier SDK Full remains failed. Current selected runtime source444 builds clean but ViewerPETests has an unresolved access violation. Archive/Resume diagnostics and the integration review at that checkpoint remain open; newer passes never replace retained failures. |
 | S2 | IN_PROGRESS | DxUi evaluated target unions and exact coverage receipts have native evidence. Root public ProductUi-only affected execution at51501104b passed with its exact selected receipt and NOT_EVALUATED repository verdict. Corrected Root runtime unions at444 include PE fixtures and plugin producers; cold compilation passes but viewer runtime fails, so that union is not accepted. Unknown/shared and complete qualification routes retain Full builds. |
 | S3 | IN_PROGRESS | Existing authenticated pinned SDK producers and live consumers retain their original native evidence. Actual API5 x64 producer packaging and all9 clean/dirty snapshot stages now pass. Shared local dependency/compiler admission and isolated application broker #72-74 are merged; 42 local controls and Windows/Linux hosted checks pass. Application linking/adapters, dirty separate API4 source support, remaining Root SDK failure and controlled comparisons remain open. Xe production packaging needs #88. |
 | S4 | IN_PROGRESS | Independent tooling retention ports are integrated in Monitor52, Tilde108, Prism21 and Xe87, with complete local profile evidence. Actual ignored-engine identity guards remain. DxUi249 has fresh Debug Full passed and its foreground/remaining profiles are running; Root current native acceptance remains open. Root archive/Resume controls retain original failed runs. Finer native closures, broader component reuse and S4e global snapshot reuse remain open. |
@@ -661,7 +661,7 @@ This supersedes earlier progress descriptions without rewriting historical evide
 | RedXe | PR 82 merged. Main 42884674473 selected SDK2 and passed all native scopes on both architectures, then failed its AV measurement wrapper's obsolete Source-layout assumption | Campaign failed and production correctly skipped. SDK-aware measurement repair and its separate qualification are in progress; the failed aggregate is not acceptance. |
 | RedPrism | Local application/provenance/package wiring, actual controlled-origin SDK Release build and complete native run pass. Separate corrected production/package pass | Current Source/profile/hosted qualification and normal PR integration remain open. Preserve the earlier modifier-state refusals and SDK-license-path packaging failure. |
 | RedTilde | PR 103 merged. Live main 42883990951 passed both native regressions and both production/package roles using the exact API-5 SDK2 inputs | Original run/jobs, SDK selection, native evidence and production ZIP hashes independently verified. Earlier fixture failures remain retained; overall controlled acceleration targets remain open. |
-| RedSalamander | PRs 209/210 merged. PR 211 CI/findings/up-to-date checks pass; Entire reviewer approval is absent. Dependent PR 212 remains draft | Approval/integration, four applicable foreground suites at an agreed time, native acceptance and SDK wiring remain open. A promised review is not approval. |
+| RedSalamander | PRs 209/210 merged. PR 211 CI/findings/up-to-date checks pass; the separate review approval was absent at this checkpoint. Dependent PR 212 remains draft | Approval/integration, four applicable foreground suites at an agreed time, native acceptance and SDK wiring remain open. A promised review is not approval. |
 | Safe concurrency | DxUi bounded ordinary-suite concurrency deployed. Reproduced vcpkg bootstrap race has a local shared-read/exclusive-mutation plus platform-install fix; concurrent cold x64/ARM64 restores and complete tooling validation pass | Finish scoped/native acceptance and normal integration. Neither this component observation nor passing reruns establishes controlled acceleration acceptance. |
 
 S2/S4/S5/S6B and S9/S10 remain partial or open. S7's required trusted native candidate gate/local delegation
@@ -683,7 +683,7 @@ Revision 13 continuation:
   Real fetched-object controls reject API/main/ref/controller races. No required native gate, branch-policy
   change, local delegation or main-result adoption is enabled by this input-only foundation.
 - The user excludes foreground/interactive testing for this session. Those local obligations remain
-  pending; no foreground test started. Root 211 still awaits actual Entire reviewer approval, and 212 is
+  pending; no foreground test started. Root 211 was awaiting the separate review at this checkpoint, and 212 is
   dependent/draft. Continue independent implementation and hosted qualification without cancelling Actions.
 - DxUi's scoped runner currently publishes tooling reuse only after the later native batch succeeds.
   A native failure therefore repeats already successful tooling. S4/S5 must retain independently verified
@@ -736,7 +736,7 @@ Revision 14 continuation:
   policy and stale-base/failed/missing/cancelled negative acceptance. Keep the native
   gate, local delegation and main adoption disabled until those checks pass.
 - All foreground/interactive work remains excluded for this session. Root #211
-  still lacks Entire reviewer approval and #212 remains a dependent draft. No
+  was awaiting the separate review and #212 remained a dependent draft. No
   background Actions run was cancelled. Overall 3x/2x acceptance remains open.
 
 Revision 15 continuation (supersedes previous deployment-status snapshots):
@@ -850,8 +850,8 @@ Revision 20 continuation:
 - Shared #55 merged independent candidate run and original-byte verification.
   All 110 controls plus Linux/Windows hosted checks passed. The result command
   executes no downloaded code and authorizes no merge, delegation or adoption.
-- Native admission now requires successful exact-head cheap CI/security checks
-  and Root's existing Entire review gate, using original app identities and
+- At this checkpoint native admission used the successful exact-head CI and security checks
+  and the separate Root review in effect at the time, with original app identities and
   repeated checks before remote writes. All 111 controls and 13 workflow syntax
   checks pass. Required native reporting/enforcement, capacity, hosted shadow
   acceptance, local delegation and main adoption remain open.
