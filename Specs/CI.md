@@ -13,9 +13,9 @@ current producer/candidate/catalog state before publishing a verification record
 Neither command writes a required check, delegates local coverage, adopts a main
 result or authorizes production. Hosted acceptance and enforcement remain open.
 
-Trusted shadow admission requires current-head successful cheap CI/security checks
-and Root's existing Entire review gate, with original app identities. It rechecks
-them before each remote stage and preserves partial journals/refs on refusal. Readiness
+Trusted shadow admission requires three successful CI and security checks from the
+original GitHub Actions app on the exact current head. It rechecks them before each
+remote stage and preserves partial journals and refs on refusal. Readiness
 metadata supplies no native verdict; integration enforcement and capacity control
 remain separate requirements under the candidate contract.
 

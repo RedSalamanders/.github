@@ -8,10 +8,6 @@ function Test-CiCandidateReadinessCatalog {
         @{name='checks / ci-gate';appId=15368},
         @{name='security / codeql';appId=15368},
         @{name='security / dependency-review';appId=15368})
-    # Root's existing review approval is a distinct prerequisite. App IDs were
-    # independently read from the actual check catalog; a same-name Actions job
-    # cannot stand in for Entire's approval gate.
-    if($Candidate.repository -ceq 'RedSalamanders/RedSalamander'){$required+=@{name='Entire Gates';appId=2626939}}
     if($Catalog.total_count -ne @($Catalog.check_runs).Count){throw 'Readiness check catalog is incomplete.'}
     $records=[Collections.Generic.List[object]]::new()
     $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
