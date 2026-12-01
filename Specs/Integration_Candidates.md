@@ -279,6 +279,7 @@ Workflow freeze also reads these readiness prerequisites before publishing froze
 inputs, so directly dispatching the manual workflow cannot bypass operator readiness.
 Native jobs wait in the shared repository/platform lane described in CI.md. Once a
 lane opens, the fresh PowerShell step loads its Git policy through the queue module.
+Candidate admission and evidence readers also load that policy in their own module scopes.
 `Assert-CiCandidateNativeStart` validates the original live execution batch
 and exact clean synthetic merge, then twice reacquires the complete canonical candidate,
 isolated ref and original required check catalog. These reads occur before native setup

@@ -1,6 +1,7 @@
 # Trusted operator admission only. Never execute candidate content or write a merge verdict.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.Candidate.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.Project.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.GitHub.psm1')

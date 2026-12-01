@@ -219,12 +219,12 @@ Invoke-Case 'Documentation manifest binds RedHome to the engine and stays outsid
     Assert-Refused { New-CiInputDescriptor $root -Ref $commit }
 
     $manifest.repository = $native.repository
-    Assert-Refused { Test-Json -Json ($manifest | ConvertTo-Json -Depth 8) -SchemaFile $schema -ErrorAction Stop }
+    Assert-True (-not (Test-Json -Json ($manifest | ConvertTo-Json -Depth 8) -SchemaFile $schema -ErrorAction SilentlyContinue))
     $manifest.repository = 'RedSalamanders/RedHome'
     $manifest.winget = $null
-    Assert-Refused { Test-Json -Json ($manifest | ConvertTo-Json -Depth 8) -SchemaFile $schema -ErrorAction Stop }
+    Assert-True (-not (Test-Json -Json ($manifest | ConvertTo-Json -Depth 8) -SchemaFile $schema -ErrorAction SilentlyContinue))
     $native.repository = 'RedSalamanders/RedHome'
-    Assert-Refused { Test-Json -Json ($native | ConvertTo-Json -Depth 8) -SchemaFile $schema -ErrorAction Stop }
+    Assert-True (-not (Test-Json -Json ($native | ConvertTo-Json -Depth 8) -SchemaFile $schema -ErrorAction SilentlyContinue))
 }
 Invoke-Case 'Snapshot uses the exact committed manifest rather than mutable working-tree policy' {
     $root = New-Fixture 'committed-manifest'
@@ -3173,29 +3173,39 @@ Invoke-Case 'Shared native architecture lanes bound all actual native roles with
     Assert-Equal 2 ([regex]::Matches($shadow,'(?m)^      checks: read\r?$').Count)
 }
 
-Invoke-Case 'Queued native start loads Git policy in a fresh PowerShell session' {
-    $probe = [PowerShell]::Create()
-    try {
-        $script = {
-            param([string] $QueueModule)
-            $ErrorActionPreference = 'Stop'
-            $queue = Import-Module -Name $QueueModule -PassThru
-            & $queue {
-                foreach ($name in 'Resolve-CiCommit', 'Invoke-CiGit') {
-                    (Get-Command -Name $name -ListImported -ErrorAction Stop).ModuleName
-                }
+Invoke-Case 'Candidate launch, queue and evidence modules load Git policy in fresh PowerShell sessions' {
+    $controls = [ordered]@{
+        'Ci.CandidateAdmission' = @('Read-CiProject', 'Resolve-CiCommit', 'Invoke-CiGit', 'Assert-CiContainedPath')
+        'Ci.CandidateQueue' = @('Resolve-CiCommit', 'Invoke-CiGit')
+        'Ci.CandidateReporting' = @('Read-CiProject', 'Resolve-CiCommit', 'Invoke-CiGit')
+        'Ci.CandidateResults' = @('Invoke-CiGit')
+    }
+    foreach ($moduleName in $controls.Keys) {
+        $probe = [PowerShell]::Create()
+        try {
+            $script = {
+                param([string] $ModulePath, [string[]] $PolicyCommands)
+                $ErrorActionPreference = 'Stop'
+                $module = Import-Module -Name $ModulePath -PassThru
+                & $module {
+                    param([string[]] $Names)
+                    foreach ($name in $Names) {
+                        (Get-Command -Name $name -ListImported -ErrorAction Stop).ModuleName
+                    }
+                } $PolicyCommands
             }
+            $modulePath = Join-Path $engineRoot "Tools/Modules/$moduleName.psm1"
+            $commands = $controls[$moduleName]
+            $null = $probe.AddScript($script.ToString()).AddArgument($modulePath).AddArgument($commands)
+            $sources = @($probe.Invoke())
+            Assert-True (-not $probe.HadErrors) ($probe.Streams.Error | Out-String)
+            Assert-Equal $commands.Count $sources.Count
+            foreach ($source in $sources) {
+                Assert-Equal 'Ci.Policy' ([string] $source)
+            }
+        } finally {
+            $probe.Dispose()
         }
-        $queueModule = Join-Path $engineRoot 'Tools/Modules/Ci.CandidateQueue.psm1'
-        $null = $probe.AddScript($script.ToString()).AddArgument($queueModule)
-        $sources = @($probe.Invoke())
-        Assert-True (-not $probe.HadErrors) ($probe.Streams.Error | Out-String)
-        Assert-Equal 2 $sources.Count
-        foreach ($source in $sources) {
-            Assert-Equal 'Ci.Policy' ([string] $source)
-        }
-    } finally {
-        $probe.Dispose()
     }
 }
 
