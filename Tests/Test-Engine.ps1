@@ -3173,6 +3173,32 @@ Invoke-Case 'Shared native architecture lanes bound all actual native roles with
     Assert-Equal 2 ([regex]::Matches($shadow,'(?m)^      checks: read\r?$').Count)
 }
 
+Invoke-Case 'Queued native start loads Git policy in a fresh PowerShell session' {
+    $probe = [PowerShell]::Create()
+    try {
+        $script = {
+            param([string] $QueueModule)
+            $ErrorActionPreference = 'Stop'
+            $queue = Import-Module -Name $QueueModule -PassThru
+            & $queue {
+                foreach ($name in 'Resolve-CiCommit', 'Invoke-CiGit') {
+                    (Get-Command -Name $name -ListImported -ErrorAction Stop).ModuleName
+                }
+            }
+        }
+        $queueModule = Join-Path $engineRoot 'Tools/Modules/Ci.CandidateQueue.psm1'
+        $null = $probe.AddScript($script.ToString()).AddArgument($queueModule)
+        $sources = @($probe.Invoke())
+        Assert-True (-not $probe.HadErrors) ($probe.Streams.Error | Out-String)
+        Assert-Equal 2 $sources.Count
+        foreach ($source in $sources) {
+            Assert-Equal 'Ci.Policy' ([string] $source)
+        }
+    } finally {
+        $probe.Dispose()
+    }
+}
+
 Invoke-Case 'Queued native start rechecks the original merge and live context, candidate, readiness and isolated ref before native side effects' {
     Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.CandidateQueue.psm1')
     $module=Get-Module Ci.CandidateQueue
