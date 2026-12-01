@@ -2,6 +2,7 @@
 # require their separate verifier; an envelope never authorizes merge or adoption.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.Candidate.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.CandidateExecution.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.GitHub.psm1')

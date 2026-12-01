@@ -1,6 +1,7 @@
 # Trusted manual reporter. Original artifact verification runs here; saved JSON is not authority.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.Candidate.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.CandidateVerification.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Ci.CandidateResults.psm1')
