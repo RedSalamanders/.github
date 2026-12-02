@@ -1984,7 +1984,7 @@ Invoke-Case 'Local engine input identity binds an independent exact clean checko
     Assert-Refused {Get-CiPinnedEngineInputsIdentity -Root $root -EngineRoot $engineRoot}
 }
 
-function New-CandidateFixture([string]$Name,[switch]$Prose,[switch]$ShadowCaller,[switch]$ReporterCaller,[string]$EngineRef=''){
+function New-CandidateFixture([string]$Name,[switch]$Prose,[switch]$ShadowCaller,[switch]$ReporterCaller,[string]$EngineRef='',[switch]$PackageSmoke){
     $root=New-Fixture $Name
     if($ReporterCaller -or $EngineRef){
         if($ReporterCaller){Write-FixtureFile $root '.github/workflows/integration-report.yml' '# Owned reporter controller fixture data; never executed.'}
@@ -1994,6 +1994,12 @@ function New-CandidateFixture([string]$Name,[switch]$Prose,[switch]$ShadowCaller
     if($ShadowCaller){
         Write-FixtureFile $root '.github/workflows/integration-execution.yml' '# Owned controller fixture data; never executed.'
         $null=Save-Fixture $root 'Owned shadow caller fixture'
+    }
+    if ($PackageSmoke) {
+        $project = Read-CiProject $root
+        $project.productionSmokeVersion = 1
+        Write-FixtureFile $root '.ci/project.json' ($project | ConvertTo-Json -Depth 10)
+        $null = Save-Fixture $root 'Retain the production smoke policy in candidate data'
     }
     $base=(Invoke-CiGit $root @('rev-parse','HEAD')).stdout.Trim()
     $null=Invoke-CiGit $root @('checkout','-b','candidate-feature')
@@ -2285,8 +2291,8 @@ Invoke-Case 'Isolated native batch roundtrips retain live context and cannot ent
     }finally{foreach($name in $saved.Keys){[Environment]::SetEnvironmentVariable($name,$saved[$name],'Process')}}
 }
 
-function New-MergeGroupFixture([string]$Name,[switch]$Prose){
-    $f=New-CandidateFixture $Name -Prose:$Prose
+function New-MergeGroupFixture([string]$Name,[switch]$Prose,[switch]$PackageSmoke){
+    $f=New-CandidateFixture $Name -Prose:$Prose -PackageSmoke:$PackageSmoke
     $f.event=@{action='checks_requested';repository=@{full_name='RedSalamanders/RedMonitor'};
         merge_group=@{base_ref='refs/heads/main';base_sha=$f.base;head_ref='refs/heads/gh-readonly-queue/main/pr-43-fixture';head_sha=$f.merge}}
     return $f
@@ -2415,6 +2421,7 @@ Invoke-Case 'Trusted shadow admission creates only an exact main ref and dispatc
         $pr=@{number=43;state='open';draft=$false;merged=$false;mergeable=$true;
             base=@{ref='main';sha=$base;repo=@{full_name=$project.repository}};head=@{sha=$head;repo=@{full_name=$project.repository}}}
         $candidate=New-CiIntegrationCandidate -Root $root -Repository $project.repository -PullRequest $pr -CurrentMainCommit $base -MergeCommit $merge -ControllerEngineRef $controller
+        Assert-Equal 1 $candidate.input.productionSmokeVersion
         $blob=(Invoke-CiGit $root @('rev-parse',($base+':.github/workflows/integration-execution.yml'))).stdout.Trim()
         & $admission {
             param($Candidate,$Main,$Blob,$Scenario)
@@ -2515,11 +2522,12 @@ Invoke-Case 'Trusted shadow admission creates only an exact main ref and dispatc
 }
 Invoke-Case 'Merge queue input freeze binds the complete integration tree, cumulative inputs and proposed version' {
     Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.MergeGroup.psm1')
-    $f=New-MergeGroupFixture 'merge-group-native'
+    $f=New-MergeGroupFixture 'merge-group-native' -PackageSmoke
     $d=New-CiMergeGroupInputs -Root $f.root -Repository RedSalamanders/RedMonitor -Event $f.event -CurrentMainCommit $f.base -CurrentGroupCommit $f.merge -ControllerEngineRef ('f'*40)
     Assert-Equal 'MergeGroupInputs' $d.role
     Assert-Equal $f.tree $d.groupTree
     Assert-Equal $f.merge $d.input.commit
+    Assert-Equal 1 $d.input.productionSmokeVersion
     Assert-True $d.nativeRequired
     Assert-Equal (New-CiInputDescriptor $f.root -Ref $f.merge).version $d.input.version
     Assert-CiMergeGroupInputsCurrent -Root $f.root -Descriptor $d -Event $f.event -CurrentMainCommit $f.base -CurrentGroupCommit $f.merge -ControllerEngineRef ('f'*40)

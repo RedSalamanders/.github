@@ -91,6 +91,7 @@ never taken from the descriptor under verification. Altering a field and recompu
 does not authenticate that field. Commit, tree, native-input and controller identities have distinct roles.
 
 `Schemas/integration-candidate-inputs.schema.json` defines the strict `IntegrationCandidateInputs` role.
+Candidate and merge queue snapshots retain `productionSmokeVersion` when present in the committed input.
 It has no execution, pass, qualification, publication or adoption fields. `nativeRequired=false` means only
 that this proposed integration introduces no new meaningful native inputs; it supplies no baseline success
 and cannot hide a retained failed/running/missing outcome. The version is a proposed input, not a reservation

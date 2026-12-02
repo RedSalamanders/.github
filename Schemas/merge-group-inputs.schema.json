@@ -100,6 +100,9 @@
         "inputCount": {
           "type": "integer",
           "minimum": 1
+        },
+        "productionSmokeVersion": {
+          "const": 1
         }
       }
     },
