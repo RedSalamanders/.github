@@ -22,9 +22,20 @@ remain separate requirements under the candidate contract.
 Product commands that the engine implements once, and the shim through which a product runs them from its pinned
 `.ci-engine`, are specified in [ProjectCommands.md](ProjectCommands.md).
 
-The engine template owns `.github/dependabot.yml` for native adapters. It schedules weekly GitHub Actions and
-vcpkg checks and leaves reusable engine pins to the reviewed project pin update. RedSalamander retains
-its terminal workflow exclusion and coordinated vcpkg review in its adapter until its operator adopts the template.
+The engine template owns `.github/dependabot.yml` for native adapters. It schedules weekly GitHub Actions updates
+and disables automatic vcpkg version update PRs. Registry, vcpkg tool and reusable engine pins go through their
+reviewed maintenance routes. RedSalamander retains its terminal workflow exclusion and coordinated vcpkg review.
+
+The compiler-free PR job reads the accepted base and proposed head manifests from Git. A changed Microsoft
+default-registry baseline must be a strict descendant of the accepted baseline in the public Microsoft vcpkg
+repository. An unavailable or inconclusive comparison fails this check. Unchanged baselines and changes to a
+separately configured default registry or `vcpkg-tool.json` keep their own restore and review policy. The check
+requires no restored vcpkg or native build. [vcpkg registry configuration](https://learn.microsoft.com/en-us/vcpkg/reference/vcpkg-configuration-json)
+
+The same PR job runs the compiler-free member naming configuration check for all six native projects. It checks
+the required keys, nested first-party header scopes and imported-header exclusions. Semantic Clang-Tidy is
+reported as skipped in PR CI. The explicit native command uses an independently admitted compilation database and
+selected first-party translation units. [Member naming commands](ProjectCommands.md#member-naming-checks)
 
 `Policy/extensions.json` classifies product-owned workflows outside the generated callers. The registry permits
 DxUi, RedTilde, RedPrism, RedMonitor, RedXe and RedSalamander to run a manual `benchmark.yml` for paired
@@ -176,6 +187,17 @@ The normal and explicit diagnostic workflows retain vcpkg's ABI-indexed binary p
 
 Native production/package smoke is required on both architectures. Application ZIPs and DxUi SDK ZIPs retain source, profile, version, evidence and SHA-256 manifests. The SDK includes public headers, Release libraries, supported integration, redistributable dependencies and licenses, and must build/run an extracted-SDK consumer without the producer checkout.
 
+RedPrism, RedXe and RedMonitor declare `productionSmokeVersion: 1` in `.ci/project.json`. The frozen input
+descriptor carries that requirement. The package command records `passed`, `failed` or `skipped` in a fresh
+result below `.build/logs/package-smoke`. A package that fails before it can record smoke has missing evidence.
+The result binds the source commit, repository, platform, workflow run and attempt to the exact runnable ZIP
+digest from before extraction. RedXe records its separate symbol archive and digest as a companion.
+The production writer stages only the archives in a matching passed result. Complete qualification and publication
+recheck the run attempt, result identity, archive roles and staged ZIP bytes. Local/off-architecture checks and
+skip switches cannot produce qualifying smoke. Frozen descriptors from before this adoption keep their historical
+receipt reader and cannot substitute for a batch declaring version 1. The preceding regression gate still requires
+the exact regression receipts for both architectures.
+
 Native and manual qualification upload the adapter's evidence directory separately from workspace build logs. An external sandbox and the workspace must never share a multi-path artifact input: their Windows drive-root common ancestor can become a drive-relative path and resolve to the workspace, rejecting sandbox files. Preserve the governed sandbox in place, use one explicit root per artifact, and upload workspace diagnostics even when the adapter fails before emitting an evidence directory. Missing evidence never changes a failed test result to success.
 
 ## Manual operations and security
@@ -209,7 +231,7 @@ Dependency monitoring covers Actions and engine pins, vcpkg baselines/floors and
 
 Emergency PR merge eligibility is governed by [Specs/EmergencyMerge.md](EmergencyMerge.md): explicit organization-owner PR-only bypass with a recorded reason and exact-head match. Failed checks remain visible; native qualification and publication evidence gates remain required. This is an operator route and requires no deployed engine-pin change.
 
-The central dependency-status.yml performs a weekly/manual metadata-only inventory of the six exact default-branch trees, engine tags, vcpkg baseline/tool/floor/override declarations and Dependencies source locks. It supplements the individual Actions/vcpkg feeds and the Ghostty observer. Reports retain missing/private coverage and native vulnerability-coverage limitations; an upstream main difference is advisory, never qualified upgrade evidence. No source writes, producer restores or native builds occur. This observer uses the central trusted default branch and does not alter deployed product engine pins.
+The central dependency-status.yml performs a weekly/manual metadata-only inventory of the six exact default-branch trees, engine tags, vcpkg baseline/tool/floor/override declarations and Dependencies source locks. It supplements the individual Actions feeds and the Ghostty observer. Reports retain missing/private coverage and native vulnerability-coverage limitations; an upstream main difference is advisory, never qualified upgrade evidence. No source writes, producer restores or native builds occur. This observer uses the central trusted default branch and does not alter deployed product engine pins.
 
 Generated manifests start with the yaml-language-server schema header for their manifest type and version, because winget validate otherwise exits with a warning code. Windows 11 hosted images provision App Installer without registering it for the runner account, so a missing winget registers that inbox package by family name; nothing is downloaded, and the engine's own hosted check proves resolution on both publication runners. Native qualification records the hosted winget version and accepts only validate's succeeded-with-warnings code (0x8A150028) beside success; any other nonzero owned command fails. Every nonzero owned command prints its captured log, because a failed job uploads no scratch evidence. Native winget qualification reads the exact portable Apps & features identity/version/location directly, because an unpublished package may not correlate with winget list. It refuses pre-existing products/aliases, probes every installed command through its real alias, runs declared bounded product smokeTests, and uninstalls only the exact version in its operation-owned location through the same manifest. Actual cleanup is rechecked. Submission requires matching per-architecture source/run/manifest receipts with every alias/probe count; no list-only or cleanup-incomplete result qualifies. Provider fixtures do not establish a real product install pass.
 

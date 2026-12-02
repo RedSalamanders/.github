@@ -76,6 +76,21 @@ commands and qualification requirements after the closing marker. Pin updates an
 conformance use the same block. An existing checkout without either marker keeps its own guidance
 until adoption. An adopted block requires one ordered marker pair.
 
+## Member naming checks
+
+`Tools/Test-MemberNaming.ps1 -Root <product>` checks the repository's root `.clang-tidy` against its reviewed
+first-party scopes. It enforces `_camelCase` for private and protected non-static fields, `camelCase` for public
+fields, and the reserved-identifier check. The header filters cover nested first-party directories and exclude
+imported, historical and dependency headers. The compiler-free PR route reports configuration and skipped
+semantic coverage independently.
+
+An explicit native diagnostic uses `-CompilationDatabaseDirectory <dir> -Source <repo-relative unit>` and,
+when needed, `-ClangTidy <path>`. Supply the database from the reviewed native profile. The command requires an
+exact compile entry for every selected first-party unit, uses the checkout's root configuration, and anchors
+header diagnostics to its first-party paths. Clang-Tidy matches the include paths as reported by the compiler,
+including any relative path segments. It refuses to run in the compiler-free lane. A pass applies to the selected
+units and their included headers. Product-wide semantic coverage requires a product-owned unit list.
+
 ## Shared native toolchain helpers
 
 A product selects the MSBuild installation according to its build contract. The shared

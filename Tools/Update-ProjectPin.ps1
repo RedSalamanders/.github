@@ -1,6 +1,9 @@
 <#
 .SYNOPSIS
 Updates a project's shared-engine pin and regenerates its common thin callers together.
+.DESCRIPTION
+Keep project-owned adapter, manifest and .clang-tidy migrations in the same receiving change when the new pin
+requires them. The generator updates managed dependabot.yml for projects that adopted the shared template.
 .PARAMETER Root
 One RedSalamanders project checkout.
 .PARAMETER EngineRef

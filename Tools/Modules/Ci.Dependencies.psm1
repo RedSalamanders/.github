@@ -1,6 +1,69 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'Ci.GitHub.psm1') -Scope Local
+Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1') -Scope Local
+
+function Read-CiVcpkgInput {
+    param([string]$Root, [string]$Commit, [string]$Path)
+    if (-not (Invoke-CiGit $Root @('ls-tree', $Commit, '--', $Path)).stdout) { return @{} }
+    $inputObject = (Invoke-CiGit $Root @('show', ($Commit + ':' + $Path))).stdout | ConvertFrom-Json -AsHashtable
+    if ($inputObject -isnot [System.Collections.IDictionary]) { throw "$Path at $Commit must be an object." }
+    return $inputObject
+}
+
+function Get-CiVcpkgRegistryIdentity {
+    param([string]$Root, [string]$Commit)
+    $manifest = Read-CiVcpkgInput $Root $Commit 'vcpkg.json'
+    $config = if ($manifest.Contains('configuration')) { $manifest['configuration'] }
+        else { Read-CiVcpkgInput $Root $Commit 'vcpkg-configuration.json' }
+    if ($config -isnot [System.Collections.IDictionary]) { throw "Invalid vcpkg registry configuration at $Commit." }
+    $baseline = $manifest['builtin-baseline']
+    $upstream = $manifest.Contains('builtin-baseline')
+    if ($config.Contains('default-registry')) {
+        $registry = $config['default-registry']
+        if ($null -eq $registry) { return @{ independent=$true; baseline='' } }
+        if ($registry -isnot [System.Collections.IDictionary]) { throw "Invalid vcpkg default registry at $Commit." }
+        switch -CaseSensitive ($registry['kind']) {
+            'builtin' { $upstream = $true }
+            'git' { $upstream = $registry['repository'] -match '^(https://|git@)github\.com[/:]microsoft/vcpkg(\.git)?/?$' }
+            'filesystem' { $upstream = $false }
+            default { throw "Unknown vcpkg default registry at $Commit." }
+        }
+        if (-not $upstream) { return @{ independent=$true; baseline='' } }
+        $baseline = $registry['baseline']
+    }
+    if ($upstream -and ($baseline -isnot [string] -or $baseline -cnotmatch '^(?!0{40}$)[a-f0-9]{40}$')) {
+        throw "The Microsoft vcpkg registry baseline at $Commit must be a full lowercase commit SHA."
+    }
+    return @{ independent=$false; baseline=$baseline }
+}
+
+function Test-CiVcpkgBaselineMovement {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Base,
+        [string]$Head = 'HEAD',
+        [scriptblock]$Compare = {
+            param($Before, $After)
+            $uri = "https://api.github.com/repos/microsoft/vcpkg/compare/$Before...${After}?per_page=1"
+            Invoke-RestMethod -Uri $uri -TimeoutSec 20 -MaximumRedirection 0 -Headers @{
+                Accept = 'application/vnd.github+json'
+                'X-GitHub-Api-Version' = '2026-03-10'
+            }
+        })
+
+    $accepted = Get-CiVcpkgRegistryIdentity $Root (Resolve-CiCommit $Root $Base)
+    $proposed = Get-CiVcpkgRegistryIdentity $Root (Resolve-CiCommit $Root $Head)
+    $before = $accepted.baseline
+    $after = $proposed.baseline
+    if (-not $before -or $before -ceq $after -or $proposed.independent) { return }
+    if (-not $after) { throw 'The admitted vcpkg builtin registry baseline cannot be removed by a pin update.' }
+
+    $comparison = & $Compare $before $after
+    if ($comparison.status -cne 'ahead' -or $comparison.base_commit.sha -cne $before -or
+        $comparison.merge_base_commit.sha -cne $before -or $comparison.ahead_by -lt 1 -or $comparison.behind_by -ne 0) {
+        throw "The vcpkg builtin registry baseline must advance from $before to a verified descendant. Proposed baseline: $after."
+    }
+}
 
 function Get-CiDependencyReport {
     <#
@@ -119,4 +182,4 @@ function Get-CiDependencyReport {
         projects=$projects.ToArray();errors=$errors.ToArray()}
 }
 
-Export-ModuleMember -Function Get-CiDependencyReport
+Export-ModuleMember -Function Get-CiDependencyReport, Test-CiVcpkgBaselineMovement

@@ -16,6 +16,7 @@
   "properties": {
     "schemaVersion": { "const": 1 },
     "policyVersion": { "const": "1" },
+    "productionSmokeVersion": { "const": 1 },
     "repository": { "type": "string" },
     "engine": {
       "type": "object", "additionalProperties": false,

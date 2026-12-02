@@ -396,7 +396,7 @@ jobs:
           $outcome = 'failed'
           try {
             if ($env:REGRESSION -eq 'success' -and $env:TEST_GATE -eq 'success' -and $env:PRODUCTION -eq 'success') {
-              ./.ci-engine/Tools/Test-Qualification.ps1 -Directory .build/ci/qualified -Descriptor .build/ci/batch.json -Phase Complete
+              ./.ci-engine/Tools/Test-Qualification.ps1 -Directory .build/ci/qualified -Descriptor .build/ci/batch.json -Phase Complete -RunAttempt $env:GITHUB_RUN_ATTEMPT
               $outcome = 'succeeded'
             } elseif ('cancelled' -in @($env:REGRESSION,$env:TEST_GATE,$env:PRODUCTION)) { $outcome = 'cancelled' }
           } finally {

@@ -1,12 +1,13 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Ci.PackageSmoke.psm1') -Scope Local
 
 function Test-CiProductionReceipt {
     [CmdletBinding()]
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Receipt,
         [Parameter(Mandatory)][System.Collections.IDictionary]$Descriptor,
-        [Parameter(Mandatory)][ValidateSet('x64','ARM64')][string]$Platform, [string]$Directory = '')
+        [Parameter(Mandatory)][ValidateSet('x64','ARM64')][string]$Platform, [string]$Directory = '', [int]$RunAttempt)
     foreach ($field in @('schemaVersion','repository','commit','nativeDigest','engine','platform','version','buildNumber',
             'role','testModeDisabled','smokePassed','kind','archives','runId')) {
         if (-not $Receipt.Contains($field)) { throw "Missing production receipt field: $field" }
@@ -22,6 +23,18 @@ function Test-CiProductionReceipt {
     }
     $kind = if ($Descriptor.repository -ceq 'RedSalamanders/DxUi') { 'sdk' } else { 'application' }
     if ($Receipt.kind -cne $kind -or -not @($Receipt.archives).Count) { throw 'Wrong or empty product archive kind.' }
+    if ($Descriptor.Contains('productionSmokeVersion')) {
+        if ($Receipt['packageSmoke'] -isnot [Collections.IDictionary] -or $Receipt['runAttempt'] -ne $RunAttempt) {
+            throw 'The production receipt needs executed package smoke from the original run attempt.'
+        }
+        Assert-CiPackageSmokeResult $Receipt.packageSmoke $Descriptor $Platform $RunAttempt
+        if ($Receipt.archives.Count -ne $Receipt.packageSmoke.archives.Count) { throw 'Production and smoke archive sets differ.' }
+        foreach ($smoked in $Receipt.packageSmoke.archives) {
+            $file = [IO.Path]::GetFileName($smoked.path)
+            $match = @($Receipt.archives | Where-Object { $_.file -ceq $file -and $_.sha256 -ceq $smoked.sha256 })
+            if ($match.Count -ne 1) { throw 'Production ZIP name or bytes differ from the package producer result.' }
+        }
+    }
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($archive in $Receipt.archives) {
         if ($archive.file -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$' -or $archive.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
@@ -44,7 +57,7 @@ function Test-CiProductionReceipt {
 function Test-CiQualification {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][System.Collections.IDictionary]$Descriptor,
-        [ValidateSet('Regression','Complete')][string]$Phase = 'Complete')
+        [ValidateSet('Regression','Complete')][string]$Phase = 'Complete', [int]$RunAttempt)
     foreach ($platform in @('x64','ARM64')) {
         $regressions = @(Get-ChildItem -LiteralPath $Directory -Recurse -Filter "regression-$platform.json" -File)
         if ($regressions.Count -ne 1) { throw "Exactly one $platform regression receipt is required." }
@@ -54,7 +67,7 @@ function Test-CiQualification {
             $productions = @(Get-ChildItem -LiteralPath $Directory -Recurse -Filter "production-$platform.json" -File)
             if ($productions.Count -ne 1) { throw "Exactly one $platform production receipt is required." }
             $production = Get-Content -LiteralPath $productions[0].FullName -Raw | ConvertFrom-Json -AsHashtable
-            $null = Test-CiProductionReceipt $production $Descriptor $platform $productions[0].DirectoryName
+            $null = Test-CiProductionReceipt $production $Descriptor $platform $productions[0].DirectoryName -RunAttempt $RunAttempt
         }
     }
     Write-Host "Both native architectures have complete, matching $Phase evidence."

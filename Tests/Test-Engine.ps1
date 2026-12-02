@@ -89,6 +89,107 @@ function Save-Fixture([string]$Root, [string]$Message) {
     (Invoke-CiGit $Root @('rev-parse', 'HEAD')).stdout.Trim()
 }
 
+Invoke-Case 'Reviewed vcpkg changes allow forward movement and refuse the five bot PRs backward transition' {
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Dependencies.psm1')
+    $root = New-Fixture 'vcpkg-baseline'
+    $old = '9eec002df1cd109f8f104cd966a763daf9751489'
+    $current = 'aeb162b71d47950344248a4ebcac733e12f8a992'
+    $compare = {
+        param($Before, $After)
+        $forward = $Before -ceq '9eec002df1cd109f8f104cd966a763daf9751489' -and
+            $After -ceq 'aeb162b71d47950344248a4ebcac733e12f8a992'
+        if ($forward) {
+            return @{ status='ahead'; base_commit=@{sha=$Before}; merge_base_commit=@{sha=$Before}; ahead_by=1; behind_by=0 }
+        }
+        if ($After -cne '9eec002df1cd109f8f104cd966a763daf9751489') { throw 'Unexpected registry comparison.' }
+        return @{ status='behind'; base_commit=@{sha=$Before}; merge_base_commit=@{sha=$After}; ahead_by=0; behind_by=1 }
+    }
+    $noCompare = { throw 'An unchanged or independent identity requires no upstream request.' }
+    Write-FixtureFile $root 'vcpkg.json' (@{'builtin-baseline'=$old} | ConvertTo-Json)
+    $ancestor = Save-Fixture $root 'Older dependency baseline'
+    Write-FixtureFile $root 'vcpkg.json' (@{'builtin-baseline'=$current} | ConvertTo-Json)
+    $accepted = Save-Fixture $root 'Reviewed forward dependency baseline'
+    Test-CiVcpkgBaselineMovement -Root $root -Base $ancestor -Head $accepted -Compare $compare
+    Assert-Refused { Test-CiVcpkgBaselineMovement -Root $root -Base $accepted -Head $ancestor -Compare $compare }
+    Assert-Refused {
+        Test-CiVcpkgBaselineMovement -Root $root -Base $ancestor -Head $accepted -Compare {
+            param($Before,$After)
+            @{status='ahead';base_commit=@{sha=$Before};merge_base_commit=@{sha=$After};ahead_by=1;behind_by=0}
+        }
+    }
+    Write-FixtureFile $root 'vcpkg-tool.json' '{"toolCommit":"independently-reviewed"}'
+    $toolChange = Save-Fixture $root 'Independent tool update'
+    Test-CiVcpkgBaselineMovement -Root $root -Base $accepted -Head $toolChange -Compare $noCompare
+    Write-FixtureFile $root 'vcpkg.json' '{}'
+    $removed = Save-Fixture $root 'Dropped governed baseline without replacement'
+    Assert-Refused { Test-CiVcpkgBaselineMovement -Root $root -Base $accepted -Head $removed -Compare $noCompare }
+    Write-FixtureFile $root 'vcpkg-configuration.json' ('{"default-registry":{"kind":"git","repository":"https://github.com/microsoft/vcpkg","baseline":"' + $old + '"}}')
+    $sameRegistry = Save-Fixture $root 'Same registry with explicit configuration'
+    Assert-Refused { Test-CiVcpkgBaselineMovement -Root $root -Base $accepted -Head $sameRegistry -Compare $compare }
+    Write-FixtureFile $root 'vcpkg-configuration.json' '{"default-registry":{"kind":"git","repository":"https://example.invalid/independent","baseline":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}'
+    $independent = Save-Fixture $root 'Explicit distinct registry'
+    Test-CiVcpkgBaselineMovement -Root $root -Base $accepted -Head $independent -Compare $noCompare
+    Write-FixtureFile $root 'vcpkg-configuration.json' '{"default-registry":{"kind":"git","repository":"https://example.invalid/independent","baseline":"cccccccccccccccccccccccccccccccccccccccc"}}'
+    $independentUpdate = Save-Fixture $root 'Distinct registry update'
+    Test-CiVcpkgBaselineMovement -Root $root -Base $independent -Head $independentUpdate -Compare $noCompare
+    $managed = [IO.File]::ReadAllText((Join-Path $engineRoot 'Templates/ManagedProjectFiles/dependabot.yml'))
+    Assert-True ($managed -match '(?ms)package-ecosystem: vcpkg\s.*^\s+open-pull-requests-limit: 0\s*$')
+    Assert-True ($managed -match '(?ms)package-ecosystem: github-actions\s.*?^\s+open-pull-requests-limit: 5\s*$')
+}
+
+Invoke-Case 'Compiler-free naming policy checks nested RedTilde scope and reports semantic lint skipped' {
+    $root = New-Fixture 'naming-configuration'
+    $project = Read-CiProject $root
+    $project.repository = 'RedSalamanders/RedTilde'
+    Write-FixtureFile $root '.ci/project.json' ($project | ConvertTo-Json -Depth 8)
+    $configuration = @'
+---
+Checks: '-*,bugprone-reserved-identifier,readability-identifier-naming'
+WarningsAsErrors: 'bugprone-reserved-identifier,readability-identifier-naming'
+HeaderFilterRegex: '(^|[/\\])(Common|RedTilde|Tests)[/\\].*\.(h|hpp|inl)$'
+ExcludeHeaderFilterRegex: '(^|[/\\])(ThirdParty|External|legacy|\.ci-engine|\.build[/\\](dependencies|vcpkg_installed))[/\\]'
+CheckOptions:
+  - key: readability-identifier-naming.PrivateMemberCase
+    value: camelBack
+  - key: readability-identifier-naming.PrivateMemberPrefix
+    value: '_'
+  - key: readability-identifier-naming.ProtectedMemberCase
+    value: camelBack
+  - key: readability-identifier-naming.ProtectedMemberPrefix
+    value: '_'
+  - key: readability-identifier-naming.PublicMemberCase
+    value: camelBack
+  - key: readability-identifier-naming.IgnoreMainLikeFunctions
+    value: true
+...
+'@
+    Write-FixtureFile $root '.clang-tidy' $configuration
+    $namingCheck = Join-Path $engineRoot 'Tools/Test-MemberNaming.ps1'
+    $staticOutput = (& $namingCheck -Root $root 6>&1 | Out-String)
+    Assert-True ($staticOutput.Contains('PASS member naming configuration'))
+    Assert-True ($staticOutput.Contains('SKIPPED semantic Clang-Tidy'))
+    $include = [regex]::Match($configuration,"(?m)^HeaderFilterRegex: '([^']+)'").Groups[1].Value
+    $exclude = [regex]::Match($configuration,"(?m)^ExcludeHeaderFilterRegex: '([^']+)'").Groups[1].Value
+    foreach ($path in @('RedTilde/Windows/Content/View.h','Tests\Editor\Layout\Probe.hpp','Common/Render/Canvas.inl')) {
+        Assert-True ($path -cmatch $include -and $path -cnotmatch $exclude) "Uncovered first-party header: $path"
+    }
+    foreach ($path in @('RedTilde/ThirdParty/Library.h','Tests\External\Library.h','.build/dependencies/RedTilde/View.h')) {
+        Assert-True ($path -cmatch $exclude) "Included imported header: $path"
+    }
+    $oldMode = $env:CI_NATIVE_BUILDS_DISABLED
+    try {
+        $env:CI_NATIVE_BUILDS_DISABLED = 'true'
+        $rejection = ''
+        try { & $namingCheck -Root $root -CompilationDatabaseDirectory '.build/lint' -Source 'RedTilde/Main.cpp' }
+        catch { $rejection = $_.Exception.Message }
+        Assert-True ($rejection.Contains('forbidden in compiler-free PR CI')) $rejection
+    } finally { $env:CI_NATIVE_BUILDS_DISABLED = $oldMode }
+    Write-FixtureFile $root '.clang-tidy' $configuration.Replace('.*\.(h|hpp|inl)$', '[^/\\]+\.h$')
+    Assert-Refused { & $namingCheck -Root $root }
+    Write-FixtureFile $root '.clang-tidy' $configuration.Replace('PublicMemberCase','PublicMemberIgnoredRegexp')
+    Assert-Refused { & $namingCheck -Root $root }
+}
+
 Invoke-Case 'Prose changes create zero native obligation and retain native input identity' {
     $root = New-Fixture 'prose'
     $before = New-CiInputDescriptor $root
@@ -508,6 +609,117 @@ Invoke-Case 'Production admission refuses test-role evidence, stale attempts and
     }
     [IO.File]::AppendAllText($zip,'changed')
     Assert-Refused { Test-CiProductionReceipt $valid $descriptor 'x64' $root }
+}
+Invoke-Case 'Production and publication verify version 1 executed package smoke and exact ZIP identity' {
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Project.psm1')
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Artifacts.psm1')
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Publication.psm1')
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.PackageSmoke.psm1')
+    $root = New-Fixture 'executed-package-smoke'
+    $project = Read-CiProject $root
+    Assert-True (-not (New-CiInputDescriptor $root).Contains('productionSmokeVersion'))
+    $project.productionSmokeVersion = 1
+    Write-FixtureFile $root '.ci/project.json' ($project | ConvertTo-Json -Depth 8)
+    Write-FixtureFile $root '.gitignore' '.build/'
+    $null = Save-Fixture $root 'Adopt executed smoke'
+    $descriptor = New-CiInputDescriptor $root
+    Assert-Equal 1 $descriptor.productionSmokeVersion
+    $descriptor.runId = '364'
+    $context = @{root=$root;project=$project;platform='x64';batch=$descriptor}
+    $bundle = Join-Path $root '.build/download'
+    $logRoot = Join-Path $root '.build/logs/package-smoke'
+    $saved = @{}
+    $names = @('GITHUB_REPOSITORY','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','GITHUB_OUTPUT')
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:GITHUB_REPOSITORY = $descriptor.repository
+        $env:GITHUB_RUN_ID = $descriptor.runId
+        $env:GITHUB_RUN_ATTEMPT = '1'
+        $env:GITHUB_OUTPUT = Join-Path $root '.build/output.txt'
+        foreach ($platform in @('x64','ARM64')) {
+            $regression = @{schemaVersion=1;repository=$descriptor.repository;commit=$descriptor.commit;nativeDigest=$descriptor.nativeDigest;
+                runId=$descriptor.runId;platform=$platform;role='ReleaseTest';passed=$true;countUnit='scenario';registered=1;
+                expectedSkipped=0;discovered=1;executed=1;failed=0;unexpectedSkipped=0;assertionProbePassed=$true;
+                artifacts=@(@{path='Test.exe';sha256=('c'*64)})}
+            Write-FixtureFile $bundle "regression-$platform.json" ($regression | ConvertTo-Json -Depth 8)
+            $archive = Join-Path $root ".build/packages/fixture-$platform/RedMonitor-$platform-Release.zip"
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $archive))
+            $zip = [IO.Compression.ZipFile]::Open($archive,[IO.Compression.ZipArchiveMode]::Create)
+            try { $null = $zip.CreateEntry('MonitorFixture.txt') } finally { $zip.Dispose() }
+            $file = [IO.Path]::GetFileName($archive)
+            $hash = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
+            $arguments = @{Root=$root;Platform=$platform;RunnableArchive=$archive;RunnableSha256=$hash}
+            $resultPath = Join-Path $logRoot "passed-$platform.json"
+            Write-CiPackageSmokeResult @arguments -Path $resultPath -Status passed
+            Assert-Refused { Write-CiPackageSmokeResult @arguments -Path $resultPath -Status failed }
+            $record = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json -AsHashtable
+            Assert-CiPackageSmokeResult $record $descriptor $platform 1
+            $production = @{schemaVersion=1;repository=$descriptor.repository;commit=$descriptor.commit;nativeDigest=$descriptor.nativeDigest;
+                engine=$descriptor.engine;platform=$platform;version=$descriptor.version;buildNumber=$descriptor.buildNumber;
+                runId=$descriptor.runId;runAttempt=1;role='ProductionRelease';testModeDisabled=$true;smokePassed=$true;kind='application';
+                archives=@(@{file=$file;size=(Get-Item -LiteralPath $archive).Length;sha256=$hash})}
+            Assert-Refused { Test-CiProductionReceipt $production $descriptor $platform -RunAttempt 1 }
+            $production.packageSmoke = $record
+            $stage = Join-Path $bundle "production-$platform"
+            [void][IO.Directory]::CreateDirectory($stage)
+            Copy-Item -LiteralPath $archive -Destination $stage
+            Assert-True (Test-CiProductionReceipt $production $descriptor $platform $stage -RunAttempt 1)
+            Assert-Refused { Test-CiProductionReceipt $production $descriptor $platform $stage -RunAttempt 2 }
+
+            foreach ($change in @(@{commit=('e'*40)},@{platform='foreign'},@{runId='365'},@{runAttempt=2},@{status='skipped'})) {
+                $bad = $record | ConvertTo-Json -Depth 8 | ConvertFrom-Json -AsHashtable
+                foreach ($key in $change.Keys) { $bad[$key] = $change[$key] }
+                $production.packageSmoke = $bad
+                Assert-Refused { Test-CiProductionReceipt $production $descriptor $platform $stage -RunAttempt 1 }
+            }
+            $production.packageSmoke = $record
+            $production.archives[0].sha256 = 'f' * 64
+            Assert-Refused { Test-CiProductionReceipt $production $descriptor $platform -RunAttempt 1 }
+            $production.archives[0].sha256 = $hash
+            Write-FixtureFile $stage "production-$platform.json" ($production | ConvertTo-Json -Depth 10)
+
+            if ($platform -ceq 'x64') {
+                Assert-Refused { Write-CiProductionReceipt $context -Archives @($archive) -TestModeDisabled $true -SmokePassed $true }
+                Assert-Refused { Write-CiProductionReceipt $context -TestModeDisabled $true -SmokeResultPath (Join-Path $logRoot 'missing.json') }
+                foreach ($status in @('failed','skipped')) {
+                    $failurePath = Join-Path $logRoot "$status.json"
+                    Write-CiPackageSmokeResult @arguments -Path $failurePath -Status $status
+                    $recorded = Get-Content -LiteralPath $failurePath -Raw | ConvertFrom-Json -AsHashtable
+                    Assert-Equal $status $recorded.status
+                    $rejection = ''
+                    try { Write-CiProductionReceipt $context -TestModeDisabled $true -SmokeResultPath $failurePath }
+                    catch { $rejection = $_.Exception.Message }
+                    Assert-True ($rejection.Contains('must execute and pass')) $rejection
+                }
+                [IO.File]::AppendAllText($archive,'changed after extraction')
+                $changedPath = Join-Path $logRoot 'changed.json'
+                Write-CiPackageSmokeResult @arguments -Path $changedPath -Status 'passed'
+                Assert-Equal 'failed' (Get-Content -LiteralPath $changedPath -Raw | ConvertFrom-Json -AsHashtable).status
+                Assert-True (-not (Test-Path -LiteralPath $env:GITHUB_OUTPUT))
+            }
+        }
+        Assert-True (Test-CiQualification $bundle $descriptor -Phase Regression)
+        Assert-True (Test-CiQualification $bundle $descriptor -Phase Complete -RunAttempt 1)
+        Write-FixtureFile $bundle 'publication.json' (@{project=$project;batch=$descriptor;assets=@()} | ConvertTo-Json -Depth 12)
+        Assert-Equal $descriptor.runId (Read-CiPublicationPlan $bundle).batch.runId
+        $path = Join-Path $bundle 'production-ARM64/production-ARM64.json'
+        $changed = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+        $null = $changed.Remove('packageSmoke')
+        Write-FixtureFile $bundle 'production-ARM64/production-ARM64.json' ($changed | ConvertTo-Json -Depth 10)
+        Assert-True (Test-CiQualification $bundle $descriptor -Phase Regression)
+        Assert-Refused { Test-CiQualification $bundle $descriptor -Phase Complete -RunAttempt 1 }
+        Assert-Refused { Read-CiPublicationPlan $bundle }
+
+        $descriptor.repository = 'RedSalamanders/RedXe'
+        $record.repository = $descriptor.repository
+        $record.archives[0].path = '.build/packages/RedXe-0.1.1-ARM64-Portable.zip'
+        Assert-Refused { Assert-CiPackageSmokeResult $record $descriptor 'ARM64' 1 }
+        $record.archives += @{role='symbols';path='.build/packages/RedXe-0.1.1-ARM64-Symbols.zip';sha256=('f'*64)}
+        Assert-CiPackageSmokeResult $record $descriptor 'ARM64' 1
+        $record.archives[0].role = 'symbols'
+        $record.archives[1].role = 'runnable'
+        Assert-Refused { Assert-CiPackageSmokeResult $record $descriptor 'ARM64' 1 }
+    } finally { foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) } }
 }
 Invoke-Case 'The global test gate needs both architecture receipts from the same admitted run' {
     Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Artifacts.psm1')
@@ -1083,6 +1295,8 @@ Invoke-Case 'Workflow conformance refuses a native PR route, pin drift and unrev
         Write-FixtureFile $root $template.Path ([IO.File]::ReadAllText($template.FullName))
     }
     $context=@{root=$root;engineRoot=$engineRoot;project=$project;development=$false}
+    Assert-Refused { Test-CiProjectConfiguration $context }
+    $project.productionSmokeVersion = 1
     Test-CiProjectConfiguration $context
     $guidance = Join-Path $root 'AGENTS.md'
     $canonicalGuidance = [IO.File]::ReadAllText($guidance)
@@ -1133,6 +1347,7 @@ Invoke-Case 'Conformance refuses an adopted engine shim that differs from its te
     Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Project.psm1')
     $root=New-Fixture 'shim-conformance'
     $project=Read-CiProject $root
+    $project.productionSmokeVersion = 1
     Write-FixtureFile $root 'Tools/Invoke-ProjectCi.ps1' '# Fixture adapter; no source execution.'
     foreach($template in Get-CiProjectWorkflowTemplates $project){
         Write-FixtureFile $root ('.github/workflows/'+$template.Name) ([IO.File]::ReadAllText($template.FullName).Replace('@ENGINE@',$project.engine.ref).Replace('@OPERATIONS@','Prepare, Release, Winget'))
