@@ -140,6 +140,9 @@ function Read-CiProject {
     $project = $text | ConvertFrom-Json -AsHashtable
     if ($project.kind -ceq 'documentation') { throw 'Native project commands require an application or SDK manifest.' }
     if (($project.kind -eq 'sdk') -ne ($null -eq $project.winget)) { throw 'SDKs have no winget application; applications require a declared winget identity.' }
+    if ($project.Contains('productionSmokeVersion') -and -not (Test-CiPackageSmokeProject $project.repository)) {
+        throw 'Package smoke version 1 has no reviewed producer for this project.'
+    }
     $patterns = @($project.include) + @($project.exclude) + @($project.formatRoots)
     if ($project.Contains('formatExclude')) { $patterns += @($project.formatExclude) }
     foreach ($pattern in $patterns) {
@@ -148,6 +151,11 @@ function Read-CiProject {
         }
     }
     return $project
+}
+
+function Test-CiPackageSmokeProject {
+    param([Parameter(Mandatory)][string]$Repository)
+    return $Repository -cin @('RedSalamanders/RedPrism','RedSalamanders/RedXe','RedSalamanders/RedMonitor')
 }
 
 function Test-CiGlob {
@@ -374,9 +382,11 @@ function New-CiInputDescriptor {
     $buildNumberText = (Invoke-CiGit $Root @('rev-list', '--count', $commit)).stdout.Trim()
     if ($buildNumberText -notmatch '^\d+$' -or [long]$buildNumberText -gt 65535) { throw 'Build number is outside the native version range.' }
     $identity = [ordered]@{ policyVersion = $project.policyVersion; repository = $project.repository; engine = $project.engine; inputs = $inputs.ToArray() }
-    [ordered]@{ schemaVersion = 1; repository = $project.repository; commit = $commit; engine = $project.engine;
+    $descriptor = [ordered]@{ schemaVersion = 1; repository = $project.repository; commit = $commit; engine = $project.engine;
         policyVersion = $project.policyVersion; nativeDigest = (Get-CiSha256 ($identity | ConvertTo-Json -Depth 12 -Compress));
         buildNumber = [int]$buildNumberText; version = "$($project.versionBase).$buildNumberText"; inputCount = $inputs.Count }
+    if ($project.Contains('productionSmokeVersion')) { $descriptor.productionSmokeVersion = $project.productionSmokeVersion }
+    return $descriptor
 }
 
 function Get-CiQuietDecision {
@@ -499,4 +509,4 @@ function Test-CiWorkflowQueues {
     return $true
 }
 
-Export-ModuleMember -Function Get-CiProcessCreationIdentity, Invoke-CiNativeCommand, Set-CiNativeProcessEnvironment, Protect-CiDiagnostic, Invoke-CiProcess, Invoke-CiGit, Get-CiSha256, Resolve-CiCommit, Read-CiProject, Get-CiProjectWorkflowTemplates, Get-CiProjectShimMarker, Get-CiProjectShimTemplates, Get-CiManagedProjectFileTemplates, Get-CiManagedProjectFileUpdate, Test-CiGlob, Assert-CiContainedPath, Get-CiHarnessExclusions, Get-CiPathDisposition, Get-CiChangedPaths, Get-CiChangeDecision, New-CiInputDescriptor, Get-CiQuietDecision, Get-CiAdmissionDecision, Test-CiRegressionReceipt, Test-CiWorkflowQueues, Test-CiWorkflowCacheModes
+Export-ModuleMember -Function Get-CiProcessCreationIdentity, Invoke-CiNativeCommand, Set-CiNativeProcessEnvironment, Protect-CiDiagnostic, Invoke-CiProcess, Invoke-CiGit, Get-CiSha256, Resolve-CiCommit, Read-CiProject, Test-CiPackageSmokeProject, Get-CiProjectWorkflowTemplates, Get-CiProjectShimMarker, Get-CiProjectShimTemplates, Get-CiManagedProjectFileTemplates, Get-CiManagedProjectFileUpdate, Test-CiGlob, Assert-CiContainedPath, Get-CiHarnessExclusions, Get-CiPathDisposition, Get-CiChangedPaths, Get-CiChangeDecision, New-CiInputDescriptor, Get-CiQuietDecision, Get-CiAdmissionDecision, Test-CiRegressionReceipt, Test-CiWorkflowQueues, Test-CiWorkflowCacheModes

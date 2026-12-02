@@ -31,11 +31,12 @@ function Get-CiPublicationPlan {
     if($descriptors.Count -ne 1){throw 'Qualification admission artifact is missing, expired or ambiguous.'}
     $batch=Get-Content -LiteralPath $descriptors[0].FullName -Raw|ConvertFrom-Json -AsHashtable
     if($batch.repository -cne $project.repository -or $batch.runId -cne $RunId -or $batch.commit -cne $run.head_sha -or $batch.engine.ref -cne $EngineRef){throw 'Qualification run, source or engine provenance differs.'}
-    $null=Test-CiQualification -Directory $Directory -Descriptor $batch -Phase Complete
     $state=(Read-CiState $project.repository).state
     $current=New-CiInputDescriptor $Root
     if(-not $state -or $state.outcome -cne 'succeeded' -or $state.runId -cne $RunId -or
-        $state.nativeDigest -cne $batch.nativeDigest -or $current.nativeDigest -cne $batch.nativeDigest){throw 'Later inputs or a failed attempt supersede this qualification. Publication never rebuilds.'}
+        $state.nativeDigest -cne $batch.nativeDigest -or $current.nativeDigest -cne $batch.nativeDigest -or
+        $current['productionSmokeVersion'] -ne $batch['productionSmokeVersion']){throw 'Later inputs or a failed attempt supersede this qualification. Publication never rebuilds.'}
+    $null=Test-CiQualification -Directory $Directory -Descriptor $batch -Phase Complete -RunAttempt ([int]$run.run_attempt)
     $assets=[Collections.Generic.List[object]]::new()
     foreach($platform in @('x64','ARM64')){
         $file=@(Get-ChildItem -LiteralPath $Directory -Recurse -Filter "production-$platform.json" -File)[0]
@@ -214,7 +215,7 @@ function Read-CiPublicationPlan {
     $plan=Get-Content -LiteralPath (Join-Path $Directory 'publication.json') -Raw|ConvertFrom-Json -AsHashtable
     Assert-CiApplicationPublication $plan.project
     $plan.directory=[IO.Path]::GetFullPath($Directory)
-    $null=Test-CiQualification -Directory $Directory -Descriptor $plan.batch -Phase Complete
+    $null=Test-CiQualification -Directory $Directory -Descriptor $plan.batch -Phase Complete -RunAttempt 1
     foreach($asset in $plan.assets){
         $asset.path=Assert-CiContainedPath $Directory (Join-Path $Directory $asset.relativePath)
         if((Get-FileHash -LiteralPath $asset.path).Hash.ToLowerInvariant() -cne $asset.sha256){throw 'Downloaded publication plan has altered ZIP bytes.'}
@@ -233,7 +234,8 @@ function Assert-CiPublicationCurrent {
     }
     $current=New-CiInputDescriptor $Root -Ref $head
     $state=(Read-CiState $Plan.project.repository).state
-    if($current.nativeDigest -cne $Plan.batch.nativeDigest -or -not $state -or $state.runId -cne $Plan.batch.runId -or
+    if($current.nativeDigest -cne $Plan.batch.nativeDigest -or $current['productionSmokeVersion'] -ne $Plan.batch['productionSmokeVersion'] -or
+        -not $state -or $state.runId -cne $Plan.batch.runId -or
         $state.nativeDigest -cne $Plan.batch.nativeDigest -or $state.outcome -cne 'succeeded'){throw 'Publication qualification was superseded or no longer passed.'}
 }
 

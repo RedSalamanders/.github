@@ -40,6 +40,9 @@ jobs:
         env:
           CI_BASE: ${{ inputs.base }}
         run: |
+          Import-Module ./.ci-engine/Tools/Modules/Ci.Dependencies.psm1
+          Test-CiVcpkgBaselineMovement -Root $PWD.Path -Base $env:CI_BASE
+          ./.ci-engine/Tools/Test-MemberNaming.ps1 -Root $PWD.Path
           $manifest = Get-Content .ci/project.json -Raw | ConvertFrom-Json
           & (Join-Path $PWD $manifest.adapter) -Phase Static -EngineRoot (Join-Path $PWD '.ci-engine') -Base $env:CI_BASE
   format:

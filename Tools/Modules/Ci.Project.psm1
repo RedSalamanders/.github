@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Ci.Execution.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Ci.CandidateExecution.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Ci.Artifacts.psm1') -Scope Local
+Import-Module (Join-Path $PSScriptRoot 'Ci.PackageSmoke.psm1') -Scope Local
 
 function New-CiProjectContext {
     [CmdletBinding()]
@@ -36,7 +38,11 @@ function New-CiProjectContext {
         $actual = New-CiInputDescriptor $Root
         if ($batch.repository -cne $project.repository -or $batch.commit -cne $actual.commit -or
             $batch.nativeDigest -cne $actual.nativeDigest -or $batch.engine.ref -cne $project.engine.ref -or
-            $batch.buildNumber -ne $actual.buildNumber -or $batch.version -cne $actual.version) { throw 'Frozen native input/version identity mismatch.' }
+            $batch.buildNumber -ne $actual.buildNumber -or $batch.version -cne $actual.version -or
+            $batch['productionSmokeVersion'] -ne $actual['productionSmokeVersion']) { throw 'Frozen native input/version identity mismatch.' }
+        if ($Phase -ceq 'Production' -and (Test-CiPackageSmokeProject $project.repository) -and $batch['productionSmokeVersion'] -ne 1) {
+            throw 'The current production adapter requires version 1 package smoke evidence.'
+        }
         if ($env:GITHUB_REPOSITORY -cne $project.repository) { throw 'Native adapter repository mismatch.' }
         if ((Invoke-CiGit $Root @('status','--porcelain','--untracked-files=normal')).stdout.Trim()) { throw 'Native qualification requires a clean exact source checkout.' }
     }
@@ -73,6 +79,9 @@ function Test-CiProjectConfiguration {
     if ($project.engine.ref -eq ('0' * 40) -and -not $Context.development) { throw 'A placeholder engine pin cannot pass CI.' }
     if (@($project.exclude | Where-Object {$_ -match '^\*{1,2}(?:/\*)?\.[mM][dD]$'}).Count) {
         throw 'Markdown exclusions must name owned prose locations or guides; an extension-wide exclusion can hide runtime/test inputs. Update the reviewed manifest through Update-ProjectPin.ps1.'
+    }
+    if ((Test-CiPackageSmokeProject $project.repository) -and $project['productionSmokeVersion'] -ne 1) {
+        throw 'Declare productionSmokeVersion 1 with the reviewed clean-extraction package producer.'
     }
     $scopePath = Join-Path $Context.root 'Tests/test-scopes.json'
     if (Test-Path -LiteralPath $scopePath) {
@@ -217,11 +226,24 @@ function Write-CiRegressionReceipt {
 
 function Write-CiProductionReceipt {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][System.Collections.IDictionary]$Context, [Parameter(Mandatory)][string[]]$Archives,
-        [Parameter(Mandatory)][bool]$TestModeDisabled, [Parameter(Mandatory)][bool]$SmokePassed)
-    if (-not $TestModeDisabled -or -not $SmokePassed -or -not $Archives.Count) { throw 'Production mode and native smoke are required before retaining a distributable ZIP.' }
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Context, [string[]]$Archives = @(),
+        [Parameter(Mandatory)][bool]$TestModeDisabled, [bool]$SmokePassed, [string]$SmokeResultPath = '')
+    if (-not $TestModeDisabled) { throw 'Production mode is required before retaining a distributable ZIP.' }
     $execution=Get-CiNativeExecutionBinding -Descriptor $Context.batch -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
     Assert-CiSourceFrozen $Context
+    $smoke = $null
+    if ($Context.batch.Contains('productionSmokeVersion')) {
+        if (-not $SmokeResultPath -or $Archives.Count -or $PSBoundParameters.ContainsKey('SmokePassed')) {
+            throw 'Supply the package producer result as the sole source of archive and smoke evidence.'
+        }
+        $logRoot = Assert-CiContainedPath $Context.root (Join-Path $Context.root '.build/logs/package-smoke')
+        $resultPath = Assert-CiContainedPath $logRoot $SmokeResultPath
+        $smoke = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json -AsHashtable
+        Assert-CiPackageSmokeResult $smoke $Context.batch $Context.platform $execution.runAttempt
+        $Archives = @($smoke.archives | ForEach-Object { Join-Path $Context.root $_.path })
+    } elseif ($SmokeResultPath -or -not $SmokePassed -or -not $Archives.Count) {
+        throw 'Native smoke is required before retaining a distributable ZIP.'
+    }
     if($Context.project.kind -ceq 'application'){
         $binary=Join-Path $Context.root ".build/$($Context.platform)/Release/$($Context.project.winget.executable)"
         Assert-CiPeArchitecture -Path $binary -Platform $Context.platform
@@ -230,7 +252,9 @@ function Write-CiProductionReceipt {
         if($actual -cne $Context.batch.version){throw 'Production executable and frozen batch version differ.'}
     }
     $rows = [Collections.Generic.List[object]]::new()
-    $stage = Assert-CiContainedPath $Context.root (Join-Path $Context.root ".build/ci/production/$($Context.platform)")
+    $stagePath = ".build/ci/production/$($Context.platform)"
+    if ($null -ne $smoke) { $stagePath += '/' + [guid]::NewGuid().ToString('N') }
+    $stage = Assert-CiContainedPath $Context.root (Join-Path $Context.root $stagePath)
     [void][IO.Directory]::CreateDirectory($stage)
     foreach ($archive in $Archives) {
         $source = Assert-CiContainedPath $Context.root $archive
@@ -246,6 +270,10 @@ function Write-CiProductionReceipt {
         version = $Context.batch.version; buildNumber = $Context.batch.buildNumber; role = 'ProductionRelease';
         testModeDisabled = $true; smokePassed = $true; kind = $Context.project.kind; archives = $rows.ToArray(); runId = $env:GITHUB_RUN_ID }
     foreach($field in $execution.Keys){$receipt[$field]=$execution[$field]}
+    if ($null -ne $smoke) {
+        $receipt.packageSmoke = $smoke
+        $null = Test-CiProductionReceipt $receipt $Context.batch $Context.platform $stage -RunAttempt $execution.runAttempt
+    }
     $path = Assert-CiContainedPath $Context.root (Join-Path $stage ("production-$($Context.platform).json"))
     [IO.File]::WriteAllText($path, ($receipt | ConvertTo-Json -Depth 15), [Text.UTF8Encoding]::new($false))
     if ($env:GITHUB_OUTPUT) {
