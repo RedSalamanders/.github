@@ -2393,6 +2393,7 @@ Invoke-Case 'Trusted shadow admission creates only an exact main ref and dispatc
         'checks-missing','checks-pending','checks-pre-create','checks-pre-dispatch')){
         $root=New-Fixture ('shadow-admission-'+$scenario)
         $project=Read-CiProject $root;$project.engine.ref=$controller
+        $project.productionSmokeVersion = 1
         Write-FixtureFile $root '.ci/project.json' ($project|ConvertTo-Json -Depth 10)
         Write-FixtureFile $root 'Tools/Invoke-ProjectCi.ps1' "throw 'Admission must not execute product code.'"
         foreach($template in Get-CiProjectWorkflowTemplates $project){

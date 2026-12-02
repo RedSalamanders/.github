@@ -58,7 +58,8 @@ function Assert-CiPackageSmokeResult {
         throw 'Package smoke does not match the admitted source, architecture and run attempt.'
     }
     if ($Result['status'] -cne 'passed') { throw 'Clean-extraction smoke must execute and pass before retaining a production ZIP.' }
-    $roles = if ($Descriptor.repository -ceq 'RedSalamanders/RedXe') { @('runnable','symbols') } else { @('runnable') }
+    $roles = @('runnable')
+    if ($Descriptor.repository -ceq 'RedSalamanders/RedXe') { $roles += 'symbols' }
     if ($Result['archives'] -isnot [array] -or $Result.archives.Count -ne $roles.Count) { throw 'Package smoke archive set is incomplete.' }
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($role in $roles) {
