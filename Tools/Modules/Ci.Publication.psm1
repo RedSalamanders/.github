@@ -137,11 +137,12 @@ function New-CiWingetManifest {
     $project=$Plan.project
     if($project.kind -cne 'application' -or -not $project.winget){throw 'DxUi SDK publication does not support winget.'}
     if(-not $project.winget.Contains('license') -or -not $project.winget.license){throw 'The product license must be configured before winget publication.'}
-    if ($ReleaseDate) {
-        $parsedDate = [datetime]::MinValue
-        if (-not [datetime]::TryParseExact($ReleaseDate, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedDate)) {
-            throw 'WinGet release date must be a valid calendar date in yyyy-MM-dd format.'
-        }
+    if (-not $ReleaseDate) {
+        $ReleaseDate = [datetime]::UtcNow.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $parsedDate = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact($ReleaseDate, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedDate)) {
+        throw 'WinGet release date must be a valid calendar date in yyyy-MM-dd format.'
     }
     [void][IO.Directory]::CreateDirectory($Directory)
     $id=$project.winget.identifier;$version=$Plan.batch.version;$name=$project.repository.Split('/')[1]
@@ -163,9 +164,8 @@ function New-CiWingetManifest {
     }
     $installer+="Commands:`n"
     foreach($alias in $aliases){$installer+="- '$alias'`n"}
-    if ($ReleaseDate) { $installer += "ReleaseDate: $ReleaseDate`n" }
-    $installer+="Installers:`n"
-    foreach($platform in @('x64','ARM64')){
+    $installer += "ReleaseDate: $ReleaseDate`n"
+    $installers = @(foreach ($platform in @('x64','ARM64')) {
         $assets=@($Plan.assets|Where-Object { $_.platform -ceq $platform -and $_.file -notmatch '(?i)symbols' })
         if($assets.Count -ne 1){throw 'winget requires one portable application ZIP per architecture.'}
         $archive=[IO.Compression.ZipFile]::OpenRead($assets[0].path)
@@ -178,15 +178,35 @@ function New-CiWingetManifest {
                 @{path=("'"+$nested.Replace("'","''")+"'");alias=("'"+$command.alias+"'")}
             }
         }finally{$archive.Dispose()}
-        $arch=$platform.ToLowerInvariant()
-        $url="https://github.com/$($project.repository)/releases/download/$($Plan.tag)/$($assets[0].file)"
-        $installer+="- Architecture: $arch`n  InstallerUrl: $url`n  InstallerSha256: $($assets[0].sha256.ToUpperInvariant())`n  NestedInstallerFiles:`n"
-        foreach($command in $nestedCommands){
-            $installer+="  - RelativeFilePath: $($command.path)`n    PortableCommandAlias: $($command.alias)`n"
+        $metadata = @(
+            'NestedInstallerFiles:'
+            foreach ($command in $nestedCommands) {
+                "- RelativeFilePath: $($command.path)"
+                "  PortableCommandAlias: $($command.alias)"
+            }
+            'InstallationMetadata:'
+            '  Files:'
+            foreach ($command in $nestedCommands) {
+                "  - RelativeFilePath: $($command.path)"
+                '    FileType: launch'
+                "    DisplayName: $($command.alias)"
+            }
+        )
+        [pscustomobject]@{
+            architecture = $platform.ToLowerInvariant()
+            url = "https://github.com/$($project.repository)/releases/download/$($Plan.tag)/$($assets[0].file)"
+            sha256 = $assets[0].sha256.ToUpperInvariant()
+            metadata = $metadata -join "`n"
         }
-        $installer+="  InstallationMetadata:`n    Files:`n"
-        foreach($command in $nestedCommands){
-            $installer+="    - RelativeFilePath: $($command.path)`n      FileType: launch`n      DisplayName: $($command.alias)`n"
+    })
+    # WinGet's consistency check looks for shared installer properties at the manifest root.
+    $sharedMetadata = $installers[0].metadata -ceq $installers[1].metadata
+    if ($sharedMetadata) { $installer += $installers[0].metadata + "`n" }
+    $installer += "Installers:`n"
+    foreach ($entry in $installers) {
+        $installer += "- Architecture: $($entry.architecture)`n  InstallerUrl: $($entry.url)`n  InstallerSha256: $($entry.sha256)`n"
+        if (-not $sharedMetadata) {
+            $installer += ($entry.metadata -creplace '(?m)^', '  ') + "`n"
         }
     }
     $installer+="ManifestType: installer`nManifestVersion: 1.12.0`n"
@@ -217,6 +237,17 @@ function New-CiWingetManifest {
         [IO.File]::WriteAllText((Join-Path $Directory $pair[0]),$header+$pair[2],[Text.UTF8Encoding]::new($false))
     }
     return $Directory
+}
+
+function New-CiPublishedWingetManifest {
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Plan, [Parameter(Mandatory)][string]$Directory)
+    Assert-CiApplicationPublication $Plan.project
+    $release = Invoke-CiApi "repos/$($Plan.project.repository)/releases/tags/$($Plan.tag)"
+    if ($release.tag_name -cne $Plan.tag -or $release.draft -or -not $release.published_at) {
+        throw 'WinGet requires the publication date of the exact public GitHub release.'
+    }
+    $date = ([DateTimeOffset]$release.published_at).UtcDateTime.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    return New-CiWingetManifest -Plan $Plan -Directory $Directory -ReleaseDate $date
 }
 
 function Read-CiPublicationPlan {
@@ -275,5 +306,6 @@ function Test-CiProjectPublicationPreflight {
     Write-Host "Source-bound Ghostty publication preflight: $($report.result)."
 }
 
-Export-ModuleMember -Function Get-CiPublicationPlan, Assert-CiReleaseAsset, Publish-CiGitHubRelease, New-CiWingetManifest, Read-CiPublicationPlan, Assert-CiPublicationCurrent, Test-CiProjectPublicationPreflight
+Export-ModuleMember -Function Get-CiPublicationPlan, Assert-CiReleaseAsset, Publish-CiGitHubRelease, New-CiWingetManifest,
+    New-CiPublishedWingetManifest, Read-CiPublicationPlan, Assert-CiPublicationCurrent, Test-CiProjectPublicationPreflight
 
