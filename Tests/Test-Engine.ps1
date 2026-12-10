@@ -1566,6 +1566,71 @@ Invoke-Case 'Pin migration removes only the generated SDK publisher and preserve
     Assert-True ($result.exitCode -eq 0) ("Ignored template control failed: "+$result.stderr)
     Assert-True (-not(Test-Path -LiteralPath (Join-Path $root '.github/workflows/unreviewed.yml')))
 }
+Invoke-Case 'Version PR merge identity comes from the current GitHub issue events API' {
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Release.psm1')
+    $module = (Get-Command Get-CiVersionMergeCommit).Module
+    $original = & $module { (Get-Command Invoke-CiApi).ScriptBlock }
+    try {
+        & $module {
+            $script:fixtureMerge = [pscustomobject]@{ event = 'merged'; commit_id = ('b' * 40) }
+            function script:Invoke-CiApi {
+                param($Route)
+                switch -CaseSensitive ($Route) {
+                    'repos/RedSalamanders/RedXe/issues/232/events?per_page=100&page=1' {
+                        for ($count = 0; $count -lt 100; $count++) {
+                            [pscustomobject]@{ event = 'closed'; commit_id = ('a' * 40) }
+                        }
+                    }
+                    'repos/RedSalamanders/RedXe/issues/232/events?per_page=100&page=2' {
+                        $script:fixtureMerge
+                    }
+                    default { throw "Unexpected merge identity query: $Route" }
+                }
+            }
+        }
+        Assert-Equal ('b' * 40) (Get-CiVersionMergeCommit 'RedSalamanders/RedXe' 232)
+        & $module { $script:fixtureMerge = [pscustomobject]@{ event = 'merged' } }
+        Assert-Refused { Get-CiVersionMergeCommit 'RedSalamanders/RedXe' 232 }
+    } finally {
+        & $module { param($Original) Set-Item Function:script:Invoke-CiApi -Value $Original } $original
+    }
+}
+Invoke-Case 'A merged version can resume after just the generated engine pin updates' {
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Release.psm1')
+    $root = New-Fixture 'release-pinned-resume'
+    $project = Read-CiProject $root
+    $project.Remove('versionBase')
+    $lf = [string][char]10
+    Write-FixtureFile $root 'support/Version.h' ("#define VERSINFO_MAJOR 0"+$lf+"#define VERSINFO_MINOR 2"+$lf)
+    Write-FixtureFile $root '.ci/project.json' ($project | ConvertTo-Json -Depth 15)
+    $oldPin = $project.engine.ref
+    $caller = [IO.File]::ReadAllText((Join-Path $engineRoot 'Templates/qualify.yml')).Replace('@ENGINE@', $oldPin)
+    Write-FixtureFile $root '.github/workflows/qualify.yml' $caller
+    $merged = New-CiInputDescriptor $root (Save-Fixture $root 'Merge the version PR')
+
+    $project.engine.ref = 'b' * 40
+    $manifest = $project | ConvertTo-Json -Depth 15
+    $updatedCaller = $caller.Replace($oldPin, $project.engine.ref)
+    Write-FixtureFile $root '.ci/project.json' $manifest
+    Write-FixtureFile $root '.github/workflows/qualify.yml' $updatedCaller
+    Write-FixtureFile $root 'README.md' 'Update the prose alongside the pin.'
+    $pinned = New-CiInputDescriptor $root (Save-Fixture $root 'Adopt the reviewed engine pin')
+    Assert-True ($merged.nativeDigest -cne $pinned.nativeDigest)
+    Assert-True (Test-CiReleasePinOnlyUpdate $root $merged $pinned)
+
+    Write-FixtureFile $root '.github/workflows/qualify.yml' ($updatedCaller + $lf + '# Unrelated caller edit')
+    $callerChanged = New-CiInputDescriptor $root (Save-Fixture $root 'Change the qualification caller')
+    Assert-True (-not (Test-CiReleasePinOnlyUpdate $root $merged $callerChanged))
+    Write-FixtureFile $root '.github/workflows/qualify.yml' $updatedCaller
+    $project.exclude += 'src/**'
+    Write-FixtureFile $root '.ci/project.json' ($project | ConvertTo-Json -Depth 15)
+    $classificationChanged = New-CiInputDescriptor $root (Save-Fixture $root 'Change native input classification')
+    Assert-True (-not (Test-CiReleasePinOnlyUpdate $root $merged $classificationChanged))
+    Write-FixtureFile $root '.ci/project.json' $manifest
+    Write-FixtureFile $root 'src/main.cpp' 'int fixture() { return 1; }'
+    $differentSource = New-CiInputDescriptor $root (Save-Fixture $root 'Change a native input')
+    Assert-True (-not (Test-CiReleasePinOnlyUpdate $root $merged $differentSource))
+}
 Invoke-Case 'Sandbox evidence and workspace logs retain separate artifact roots' {
     function Assert-IsolatedEvidence([string]$Text,[string]$Step) {
         $expression='${{ steps.'+$Step+'.outputs.evidence_directory }}'

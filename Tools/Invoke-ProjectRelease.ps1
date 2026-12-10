@@ -95,11 +95,13 @@ if ($Stage -ceq 'Plan') {
         if ($pr.head.sha -cne $prHead) { throw 'The version PR head changed. Review it before requesting a fresh release.' }
     }
 
-    $merged = Get-CiReleaseInputDescriptor -Root $Root -Commit $pr.merge_commit_sha
+    $mergeCommit = Get-CiVersionMergeCommit -Repository $repo -Number $VersionPr
+    $merged = Get-CiReleaseInputDescriptor -Root $Root -Commit $mergeCommit
     $head = Get-CiReleaseBranchHead $repo $SourceBranch
     $current = Get-CiReleaseInputDescriptor -Root $Root -Commit $head
     if ((Invoke-CiGit $Root @('merge-base', '--is-ancestor', $merged.commit, $head) -AllowFailure).exitCode -ne 0 -or
-        $current.nativeDigest -cne $merged.nativeDigest -or $current.engine.ref -cne $EngineRef) {
+        $current.engine.ref -cne $EngineRef -or ($current.nativeDigest -cne $merged.nativeDigest -and
+        -not (Test-CiReleasePinOnlyUpdate -Root $Root -Previous $merged -Current $current))) {
         throw 'The merged version PR is absent, belongs to another pin, or was superseded by newer branch inputs.'
     }
     foreach ($path in $expected.files.Keys) {

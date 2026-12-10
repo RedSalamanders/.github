@@ -95,6 +95,60 @@ function Get-CiVersionPullRequest {
     return $pr
 }
 
+function Get-CiVersionMergeCommit {
+    param([Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][ValidatePattern('^[1-9][0-9]{0,9}$')][string]$Number)
+
+    # The current GitHub REST API reports the merge commit on the PR's merged event.
+    for ($page = 1; ; $page++) {
+        $events = @(Invoke-CiApi "repos/$Repository/issues/$Number/events?per_page=100&page=$page")
+        $merged = @($events | Where-Object event -CEQ 'merged')
+        if ($merged.Count -eq 1 -and $merged[0].PSObject.Properties['commit_id'] -and
+            $merged[0].commit_id -cmatch '^[a-f0-9]{40}$') {
+            return [string]$merged[0].commit_id
+        }
+        if ($merged.Count -or $events.Count -lt 100) {
+            throw "GitHub has not reported a valid merge commit for version PR #$Number. Retry with the same PR."
+        }
+    }
+}
+
+function Test-CiReleasePinOnlyUpdate {
+    param([Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Previous,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Current)
+
+    $previousPin = $Previous.engine.ref
+    $currentPin = $Current.engine.ref
+    if ($previousPin -ceq $currentPin) { return $false }
+
+    $previousProject = Read-CiProject $Root -Ref $Previous.commit
+    $currentProject = Read-CiProject $Root -Ref $Current.commit
+    $previousProject.engine.ref = $currentPin
+    if (($previousProject | ConvertTo-Json -Depth 20 -Compress) -cne
+        ($currentProject | ConvertTo-Json -Depth 20 -Compress)) { return $false }
+
+    $callers = @(Get-CiProjectWorkflowTemplates $currentProject | ForEach-Object { ".github/workflows/$($_.Name)" })
+    $callers += '.github/workflows/asan.yml', '.github/workflows/nightly-ci.yml'
+    $versionPath = (Get-CiVersionResource $currentProject.repository).path
+    $decision = Get-CiChangeDecision $Root -Base $Previous.commit -Head $Current.commit
+    foreach ($change in $decision.paths) {
+        $isManifest = $change.path -ceq '.ci/project.json'
+        if (-not $isManifest -and -not $change.native -and $change.path -cne $versionPath) { continue }
+        if (-not $isManifest -and $change.path -cnotin $callers) { return $false }
+        foreach ($commit in @($Previous.commit, $Current.commit)) {
+            $entry = (Invoke-CiGit $Root @('ls-tree', $commit, '--', $change.path)).stdout
+            if (-not $entry.StartsWith('100644 blob ', [StringComparison]::Ordinal)) { return $false }
+        }
+        if ($isManifest) { continue }
+        $before = Invoke-CiGit $Root @('show', "$($Previous.commit):$($change.path)") -AllowFailure
+        $after = Invoke-CiGit $Root @('show', "$($Current.commit):$($change.path)") -AllowFailure
+        if ($before.exitCode -ne 0 -or $after.exitCode -ne 0 -or
+            $before.stdout.Replace($previousPin, $currentPin) -cne $after.stdout) { return $false }
+    }
+    return $true
+}
+
 function Confirm-CiVersionPullRequest {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)]$PullRequest,
@@ -169,4 +223,5 @@ function New-CiVersionPullRequest {
 }
 
 Export-ModuleMember -Function Get-CiReleaseBranches, Get-CiReleaseVersionPlan, Assert-CiReleaseQualificationCaller,
-    Get-CiVersionPullRequest, Confirm-CiVersionPullRequest, New-CiVersionPullRequest
+    Get-CiVersionPullRequest, Get-CiVersionMergeCommit, Test-CiReleasePinOnlyUpdate, Confirm-CiVersionPullRequest,
+    New-CiVersionPullRequest
