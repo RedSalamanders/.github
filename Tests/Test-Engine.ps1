@@ -1577,12 +1577,13 @@ Invoke-Case 'Version PR merge identity comes from the current GitHub issue event
                 param($Route)
                 switch -CaseSensitive ($Route) {
                     'repos/RedSalamanders/RedXe/issues/232/events?per_page=100&page=1' {
-                        for ($count = 0; $count -lt 100; $count++) {
+                        $events = @(for ($count = 0; $count -lt 100; $count++) {
                             [pscustomobject]@{ event = 'closed'; commit_id = ('a' * 40) }
-                        }
+                        })
+                        return ,$events
                     }
                     'repos/RedSalamanders/RedXe/issues/232/events?per_page=100&page=2' {
-                        $script:fixtureMerge
+                        return ,@($script:fixtureMerge)
                     }
                     default { throw "Unexpected merge identity query: $Route" }
                 }
