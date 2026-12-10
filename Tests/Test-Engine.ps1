@@ -756,6 +756,11 @@ Invoke-Case 'winget manifests carry schema headers, use the ZIP nested executabl
     Assert-True ($installer.Contains("RelativeFilePath: 'product/RedMonitor.exe'"))
     Assert-True ($installer.Contains('Architecture: arm64') -and $installer.Contains('NestedInstallerType: portable'))
     Assert-True ($installer.Contains('MinimumOSVersion: 10.0.22000.2600') -and $installer.Contains('FileType: launch'))
+    Assert-True ($installer -cmatch '(?m)^ReleaseDate: [0-9]{4}-[0-9]{2}-[0-9]{2}$')
+    foreach ($field in @('NestedInstallerFiles','InstallationMetadata')) {
+        Assert-Equal 1 ([regex]::Matches($installer, "(?m)^${field}:$").Count)
+        Assert-True ($installer -cnotmatch "(?m)^  ${field}:$")
+    }
     foreach($manifest in @(@('','version'),@('.installer','installer'),@('.locale.en-US','defaultLocale'))){
         $lines=[IO.File]::ReadAllLines((Join-Path $directory "RedSalamanders.RedMonitor$($manifest[0]).yaml"))
         Assert-Equal ('# yaml-language-server: $schema=https://aka.ms/winget-manifest.'+$manifest[1]+'.1.12.0.schema.json') $lines[0]
@@ -782,6 +787,25 @@ Invoke-Case 'winget manifests carry schema headers, use the ZIP nested executabl
     Assert-True ($locale -ccontains 'ReleaseNotesUrl: https://github.com/RedSalamanders/RedMonitor/releases/tag/v0.1.123')
     Assert-True ([IO.File]::ReadAllLines((Join-Path $custom 'RedSalamanders.RedMonitor.installer.yaml')) -ccontains 'ReleaseDate: 2026-11-24')
     Assert-Refused { New-CiWingetManifest $plan (Join-Path $root 'invalid-release-date') -ReleaseDate '2026-02-30' }
+    $module = (Get-Command New-CiPublishedWingetManifest).Module
+    $original = & $module { (Get-Command Invoke-CiApi).ScriptBlock }
+    try {
+        & $module {
+            function script:Invoke-CiApi {
+                param($Route)
+                if ($Route -cne 'repos/RedSalamanders/RedMonitor/releases/tags/v0.1.123') {
+                    throw "Unexpected release metadata lookup: $Route"
+                }
+                [pscustomobject]@{tag_name='v0.1.123'; draft=$false; published_at='2026-11-25T00:20:00+01:00'}
+            }
+        }
+        $published = Join-Path $root 'published-manifest'
+        $null = New-CiPublishedWingetManifest $plan $published
+        $publishedInstaller = [IO.File]::ReadAllText((Join-Path $published 'RedSalamanders.RedMonitor.installer.yaml'))
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $custom 'RedSalamanders.RedMonitor.installer.yaml'))) $publishedInstaller
+    } finally {
+        & $module { param($Original) Set-Item Function:script:Invoke-CiApi -Value $Original } $original
+    }
     $plan.project.winget.Remove('localeMetadata')
     $plan.project.winget.Remove('releaseNotes')
     foreach($asset in $assets){
@@ -792,8 +816,23 @@ Invoke-Case 'winget manifests carry schema headers, use the ZIP nested executabl
     $multi=Join-Path $root 'multiple-commands'
     $null=New-CiWingetManifest $plan $multi
     $text=[IO.File]::ReadAllText((Join-Path $multi 'RedSalamanders.RedMonitor.installer.yaml'))
-    Assert-Equal 2 ([regex]::Matches($text,"PortableCommandAlias: 'RedCommand'").Count)
+    Assert-Equal 1 ([regex]::Matches($text,"PortableCommandAlias: 'RedCommand'").Count)
     Assert-True ($text.Contains("RelativeFilePath: 'product/tools/red.exe'"))
+    $armArchive = [IO.Compression.ZipFile]::Open($assets[1].path, [IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $armArchive.GetEntry('product/RedMonitor.exe').Delete()
+        $stream = $armArchive.CreateEntry('arm-product/RedMonitor.exe').Open()
+        try { $stream.WriteByte(44) } finally { $stream.Dispose() }
+    } finally { $armArchive.Dispose() }
+    $assets[1].sha256 = (Get-FileHash -LiteralPath $assets[1].path).Hash.ToLowerInvariant()
+    $split = Join-Path $root 'architecture-specific-paths'
+    $null = New-CiWingetManifest $plan $split
+    $installer = [IO.File]::ReadAllText((Join-Path $split 'RedSalamanders.RedMonitor.installer.yaml'))
+    foreach ($field in @('NestedInstallerFiles','InstallationMetadata')) {
+        Assert-Equal 2 ([regex]::Matches($installer, "(?m)^  ${field}:$").Count)
+        Assert-True ($installer -cnotmatch "(?m)^${field}:$")
+    }
+    Assert-True ($installer -cmatch "(?s)- Architecture: x64.*?RelativeFilePath: 'product/RedMonitor.exe'.*?- Architecture: arm64.*?RelativeFilePath: 'arm-product/RedMonitor.exe'")
     $plan.project.winget.additionalCommands[0].alias='redmonitor'
     Assert-Refused { New-CiWingetManifest $plan (Join-Path $root 'duplicate-alias') }
     $plan.project.winget.additionalCommands[0].alias='unsafe:alias'

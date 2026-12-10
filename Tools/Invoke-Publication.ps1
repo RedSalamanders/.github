@@ -36,7 +36,12 @@ if($Operation -in @('Winget','Release + WinGet')){
     if($Operation -eq 'Winget'){ $null=Publish-CiGitHubRelease $plan -RequireExisting -Anonymous }
 }
 if($plan.project.winget -and $plan.project.winget.Contains('license') -and $plan.project.winget.license){
-    $null=New-CiWingetManifest $plan (Join-Path $directory 'winget')
+    $manifestDirectory=Join-Path $directory 'winget'
+    if($Operation -eq 'Winget'){
+        $null=New-CiPublishedWingetManifest $plan $manifestDirectory
+    }else{
+        $null=New-CiWingetManifest $plan $manifestDirectory
+    }
 }elseif($Operation -in @('Winget','Release + WinGet')){throw 'Explicit product licensing is still required before winget.'}
 $plan|ConvertTo-Json -Depth 25|Set-Content -LiteralPath (Join-Path $directory 'publication.json') -Encoding utf8
 if($env:GITHUB_OUTPUT){Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value @(('directory='+$directory),('version='+$plan.batch.version))}

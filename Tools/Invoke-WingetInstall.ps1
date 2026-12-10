@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-Validates and installs a prepared portable winget manifest on its matching hosted architecture.
+Validates and installs the published portable package on its matching hosted architecture.
 .DESCRIPTION
-Checks native portable registration and every installed alias, executes the adapter's
+Generates the manifest with the GitHub release date, checks portable registration and every alias, executes the adapter's
 bounded product probes, and verifies exact owned removal through the same manifest.
 Unpublished packages do not require upstream source correlation through winget list.
 .PARAMETER Root
@@ -32,7 +32,10 @@ if($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'ref
 $native=if($Platform -eq 'ARM64'){'Arm64'}else{'X64'}
 if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -cne $native -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -cne $native){throw 'winget install requires its matching native architecture.'}
 $plan=Read-CiPublicationPlan $Directory
-$manifest=Join-Path $Directory 'winget'
+$manifest=Assert-CiContainedPath $Root (Join-Path $Directory 'winget-published')
+$null=New-CiPublishedWingetManifest -Plan $plan -Directory $manifest
+# The GitHub read token is needed only for the public release date.
+Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
 $package=$plan.project.winget.identifier
 $identity=New-RSWingetPublicationIdentity -PackageIdentifier $package -Version $plan.batch.version -ManifestRoot $manifest -PullRequestTitle "Update: $package version $($plan.batch.version)"
 if($plan.project.repository -ceq 'RedSalamanders/RedSalamander'){

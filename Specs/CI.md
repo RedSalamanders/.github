@@ -44,8 +44,12 @@ extensions run by explicit dispatch outside native PR checks and production admi
 
 The shared WinGet generator reads optional `winget.localeMetadata` from the project manifest. It retains the
 application's names, product descriptions, links, tags and installation notes in the default locale file.
-`winget.releaseNotes` adds links for the generated release tag. A caller may pass the release date explicitly
-in `yyyy-MM-dd` format to generate the installer date. [WinGet v1.12 default locale schema](https://github.com/microsoft/winget-pkgs/blob/master/doc/manifest/schema/1.12.0/defaultLocale.md)
+`winget.releaseNotes` adds links for the generated release tag. The installer manifest declares common ZIP
+entry paths, aliases and launch metadata at its root. When the archive paths differ by architecture, each installer
+declares its own entries. Preview generation uses the current UTC date unless the caller supplies a date in
+`yyyy-MM-dd` format. Both native install jobs and submission generate the manifest with the exact GitHub release's
+UTC publication date, and submission verifies that the generated manifest matches both install receipts.
+[WinGet v1.12 installer schema](https://github.com/microsoft/winget-pkgs/blob/master/doc/manifest/schema/1.12.0/installer.md)
 
 Organization-owned implementation work is indexed in [Plans/WIP](Plans/WIP/README.md); completed work is indexed in [Plans/Done](Plans/Done/README.md). The canonical [plan lifecycle rule](../AGENTS.md#plan-lifecycle) governs implementation/validation closeout and migration of durable requirements into this contract or the other owning specifications. WIP proposals do not change active CI policy.
 
