@@ -1381,7 +1381,7 @@ Invoke-Case 'Conformance refuses an adopted engine shim that differs from its te
 
 Invoke-Case 'Pin updates refresh only adopted engine shims and never add one' {
     $fixtureEngine=New-Fixture 'shim-pin-engine'
-    foreach($path in @('Tools/Update-ProjectPin.ps1','Tools/Modules/Ci.Policy.psm1','Schemas/project.schema.json')){
+    foreach($path in @('Tools/Update-ProjectPin.ps1','Tools/Modules/Ci.Policy.psm1','Tools/Modules/Ci.VersionResource.psm1','Schemas/project.schema.json')){
         Write-FixtureFile $fixtureEngine $path ([IO.File]::ReadAllText((Join-Path $engineRoot $path)))
     }
     foreach($template in Get-ChildItem (Join-Path $engineRoot 'Templates') -File){
@@ -1415,7 +1415,7 @@ Invoke-Case 'Pin updates refresh only adopted engine shims and never add one' {
         Write-FixtureFile $root $template.Path ($prefix + $stale + $suffix)
     }
     $result=Invoke-CiProcess (Get-Process -Id $PID).Path @('-NoProfile','-NonInteractive','-File',(Join-Path $fixtureEngine 'Tools/Update-ProjectPin.ps1'),'-Root',$root,'-EngineRef',$engineCommit) $root -TimeoutSeconds 120 -AllowFailure
-    Assert-Equal 0 $result.exitCode
+    Assert-True ($result.exitCode -eq 0) $result.stderr
     Assert-Equal $engineCommit (Read-CiProject $root).engine.ref
     foreach ($template in Get-CiManagedProjectFileTemplates (Read-CiProject $root)) {
         $canonical = [IO.File]::ReadAllText($template.FullName)
@@ -1449,7 +1449,7 @@ Invoke-Case 'SDK conformance retains qualification and rejects every hosted publ
     Write-FixtureFile $root '.github/workflows/publish.yml' 'on: workflow_dispatch'
     Assert-Refused {Test-CiProjectConfiguration $context}
     Remove-Item -LiteralPath (Join-Path $root '.github/workflows/publish.yml')
-    foreach($name in @('gallery.yml','release.yml')){
+    foreach($name in @('gallery.yml','release.yml','project-release.yml')){
         Write-FixtureFile $root ('.github/workflows/'+$name) 'on: workflow_dispatch'
         Assert-Refused {Test-CiProjectConfiguration $context}
         Remove-Item -LiteralPath (Join-Path $root ('.github/workflows/'+$name))
@@ -1477,7 +1477,7 @@ Invoke-Case 'SDK publication APIs refuse before downloads, remote calls or outpu
 Invoke-Case 'Pin migration removes only the generated SDK publisher and preserves custom changes' {
     # Exercise the real maintenance command from a clean engine fixture, not a mocked file writer.
     $fixtureEngine=New-Fixture 'pin-migration-engine'
-    foreach($path in @('Tools/Update-ProjectPin.ps1','Tools/Modules/Ci.Policy.psm1','Schemas/project.schema.json')){
+    foreach($path in @('Tools/Update-ProjectPin.ps1','Tools/Modules/Ci.Policy.psm1','Tools/Modules/Ci.VersionResource.psm1','Schemas/project.schema.json')){
         Write-FixtureFile $fixtureEngine $path ([IO.File]::ReadAllText((Join-Path $engineRoot $path)))
     }
     foreach($template in Get-ChildItem (Join-Path $engineRoot 'Templates') -File){
@@ -1498,6 +1498,10 @@ Invoke-Case 'Pin migration removes only the generated SDK publisher and preserve
         $oldCaller=[IO.File]::ReadAllText((Join-Path $engineRoot 'Templates/publish.yml')).Replace('@ENGINE@',$project.engine.ref).Replace('@OPERATIONS@',$operations)
         if($kind -ceq 'custom-sdk'){$oldCaller+=([string][char]10+'# Preserve this custom workflow for review.')}
         Write-FixtureFile $root '.github/workflows/publish.yml' $oldCaller
+        if ($kind -ceq 'application') {
+            Write-FixtureFile $root 'support/Version.h' "#define VERSINFO_MAJOR 0`n#define VERSINFO_MINOR 1`n"
+            $null = Save-Fixture $root 'Application with the original manifest and version resource'
+        }
         $oldManifest=[IO.File]::ReadAllText((Join-Path $root '.ci/project.json'))
         $result=Invoke-CiProcess $hostPath @('-NoProfile','-NonInteractive','-File',(Join-Path $fixtureEngine 'Tools/Update-ProjectPin.ps1'),'-Root',$root,'-EngineRef',$engineCommit) $root -TimeoutSeconds 120 -AllowFailure
         if($kind -ceq 'custom-sdk'){
@@ -1506,7 +1510,7 @@ Invoke-Case 'Pin migration removes only the generated SDK publisher and preserve
             Assert-Equal $oldCaller ([IO.File]::ReadAllText((Join-Path $root '.github/workflows/publish.yml')))
             Assert-True (-not(Test-Path -LiteralPath (Join-Path $root '.github/workflows/qualify.yml')))
         }else{
-            Assert-Equal 0 $result.exitCode
+            Assert-True ($result.exitCode -eq 0) $result.stderr
             Assert-Equal $engineCommit (Read-CiProject $root).engine.ref
             $migrated=Read-CiProject $root
             Assert-True ('**/*.md' -cnotin $migrated.exclude)
@@ -1517,6 +1521,8 @@ Invoke-Case 'Pin migration removes only the generated SDK publisher and preserve
             }
             foreach($path in @('.github/workflows/ci.yml','.github/actions/setup-msvc/action.yml','.codex.json')){Assert-True (Get-CiPathDisposition $path $migrated).native "$path stays meaningful"}
             Assert-Equal ($kind -ceq 'application') (Test-Path -LiteralPath (Join-Path $root '.github/workflows/publish.yml'))
+            Assert-Equal ($kind -ceq 'application') (Test-Path -LiteralPath (Join-Path $root '.github/workflows/project-release.yml'))
+            Assert-Equal ($kind -ne 'application') ($migrated.Contains('versionBase'))
             Assert-True (Test-Path -LiteralPath (Join-Path $root '.github/workflows/qualify.yml'))
         }
     }
@@ -2277,20 +2283,30 @@ Invoke-Case 'Isolated native batch roundtrips retain live context and cannot ent
         $function=@($sdkAst.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Initialize-CiPinnedSdkInput'},$true))
         Assert-Equal 1 $function.Count
         $prefix=@($function[0].Body.EndBlock.Statements|Select-Object -First 3)
-        Assert-True ($prefix[0].Extent.Text -match '^\$main=')
+        Assert-True ($prefix[0].Extent.Text -match '^\$releaseBranch\s*=')
         Assert-True ($prefix[2].Extent.Text -match '^if\(\$Context.phase')
         # Extracting an AST drops its source-file automatic variables. Bind only
         # the original module directory; the actual authorization statements run.
         $moduleLiteral="'"+(Join-Path $engineRoot 'Tools/Modules').Replace("'","''")+"'"
         $authorize=[scriptblock]::Create((($prefix.Extent.Text -join "`n").Replace('$PSScriptRoot',$moduleLiteral)))
         foreach($phase in @('ReleaseTestBuild','ReleaseTest','Production')){
-            $authorized=& {param($Body,$batch,$phase)$Context=@{phase=$phase;batch=$batch};. $Body;return ($main -or $candidate)} $authorize $batch $phase
+            $authorized=& {param($Body,$batch,$phase)$Context=@{phase=$phase;batch=$batch};. $Body;return ($releaseBranch -or $candidate)} $authorize $batch $phase
             Assert-Equal ($phase -ceq 'ReleaseTestBuild') $authorized
         }
         Assert-Refused {& {param($Body,$batch)$Context=@{phase='ReleaseTestBuild';batch=$batch};. $Body} $authorize $without}
         $env:GITHUB_REF='refs/heads/main'
-        $mainProduction=& {param($Body)$Context=@{phase='Production';batch=@{}};. $Body;return ($main -and -not $candidate)} $authorize
+        $mainProduction=& {param($Body)$Context=@{phase='Production';batch=@{}};. $Body;return ($releaseBranch -and -not $candidate)} $authorize
         Assert-True $mainProduction
+        $env:GITHUB_REF='refs/heads/maintenance/stable'
+        $maintenanceProduction = {
+            param($Body, $Binding)
+            $Context = @{ phase = 'Production'; batch = $Binding }
+            . $Body
+            return ($releaseBranch -and -not $candidate)
+        }
+        Assert-True (& $maintenanceProduction $authorize @{ sourceBranch='maintenance/stable'; runId=$context.runId })
+        Assert-Equal $false (& $maintenanceProduction $authorize @{ sourceBranch='maintenance/stable'; runId='679' })
+        Assert-Equal $false (& $maintenanceProduction $authorize @{ sourceBranch='maintenance/other'; runId=$context.runId })
     }finally{foreach($name in $saved.Keys){[Environment]::SetEnvironmentVariable($name,$saved[$name],'Process')}}
 }
 

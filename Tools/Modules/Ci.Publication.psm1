@@ -91,6 +91,9 @@ function Publish-CiGitHubRelease {
             (($Plan.assets|ForEach-Object{"$($_.file): SHA256 $($_.sha256)"}) -join "`n")
         $release=Invoke-CiApi "repos/$repo/releases" -Method POST -Body @{tag_name=$tag;target_commitish=$Plan.batch.commit;name=$tag;body=$body;draft=$true;prerelease=$false}
     }elseif(-not ([string]$release.body).Contains($marker)){throw 'Existing release has different or absent source/engine provenance; no overwrite is allowed.'}
+    if ($release.draft -and $release.target_commitish -cne $Plan.batch.commit) {
+        throw 'Existing draft targets different source.'
+    }
     $expectedNames=@($Plan.assets.file)
     if(@($release.assets|Where-Object {$_.name -cnotin $expectedNames}).Count){throw 'Existing release contains unqualified assets.'}
     foreach($expected in $Plan.assets){

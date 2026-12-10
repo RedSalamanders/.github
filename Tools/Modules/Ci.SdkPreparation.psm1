@@ -75,7 +75,8 @@ function Initialize-CiPinnedSdkInput {
     # A verified isolated candidate may read the same immutable dependency inputs.
     # It never receives a main cache scope or a production role.
     $releaseBranch = $env:GITHUB_REF -ceq 'refs/heads/main' -or
-        ($Context.batch['sourceBranch'] -and $env:GITHUB_REF -ceq "refs/heads/$($Context.batch.sourceBranch)" -and
+        ($Context.batch['sourceBranch'] -cmatch '^maintenance/[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$' -and
+        $env:GITHUB_REF -ceq "refs/heads/$($Context.batch.sourceBranch)" -and
         $Context.batch.runId -ceq $env:GITHUB_RUN_ID)
     $candidate=$false
     if($Context.phase -ceq 'ReleaseTestBuild' -and $env:GITHUB_REF -clike 'refs/heads/ci-native/*'){

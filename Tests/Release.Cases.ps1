@@ -56,6 +56,58 @@ Invoke-Case 'Committed resource drives Release stamping after version manifest m
     Assert-True ($first.nativeDigest -cne $new.nativeDigest) 'Version header changes require fresh qualification.'
 }
 
+Invoke-Case 'Release merge admission authenticates the exact version PR and refuses other changed files' {
+    $module = Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Release.psm1') -PassThru
+    $before = & $module { @{ Api = (Get-Command Invoke-CiApi).ScriptBlock; File = (Get-Command Get-CiReleaseFile).ScriptBlock } }
+    $root = New-Fixture 'release-pull-request'
+    $expected = "#define REDXE_VERSION_MAJOR 1`n#define REDXE_VERSION_MINOR 1`n"
+    Write-FixtureFile $root 'Common/Version.h' $expected
+    $blob = (Invoke-CiGit $root @('hash-object', 'Common/Version.h')).stdout.Trim()
+    try {
+        & $module {
+            param($Blob)
+            $repo = @{ full_name = 'RedSalamanders/RedXe' }
+            $script:versionPr = @{
+                number = 42; state = 'open'; merged = $false; changed_files = 1
+                base = @{ repo = $repo; ref = 'maintenance/stable' }
+                head = @{ repo = $repo; ref = 'ej/release/maintenance/stable/1.1'; sha = ('a' * 40) }
+            }
+            $script:versionFiles = @(@{ filename = 'Common/Version.h'; status = 'modified'; sha = $Blob })
+            function script:Invoke-CiApi {
+                param($Route)
+                switch ($Route) {
+                    'repos/RedSalamanders/RedXe/pulls/42' { $script:versionPr }
+                    'repos/RedSalamanders/RedXe/pulls/42/files?per_page=4' { $script:versionFiles }
+                    ('repos/RedSalamanders/RedXe/git/commits/' + ('a' * 40)) { @{ sha = ('a' * 40); parents = @(@{ sha = ('b' * 40) }) } }
+                    default { throw "Unexpected mocked release route $Route." }
+                }
+            }
+            function script:Get-CiReleaseFile {
+                param($Repository, $Commit, $Path)
+                if ($Commit -cne ('b' * 40)) { throw 'Expected the original PR parent commit.' }
+                if ($Path -ceq '.ci/project.json') {
+                    return @{ kind = 'application'; repository = $Repository; engine = @{ ref = ('1' * 40) } } | ConvertTo-Json
+                }
+                if ($Path -ceq 'Common/Version.h') { return "#define REDXE_VERSION_MAJOR 1`n#define REDXE_VERSION_MINOR 0`n" }
+                throw "Unexpected version file $Path."
+            }
+        } $blob
+        $pr = Get-CiVersionPullRequest RedSalamanders/RedXe 'maintenance/stable' 42 '1.1'
+        Assert-Equal $expected (Confirm-CiVersionPullRequest RedSalamanders/RedXe $pr '1.1').files['Common/Version.h']
+        Assert-Refused { Get-CiVersionPullRequest RedSalamanders/RedXe 'main' 42 '1.1' }
+        & $module { $script:versionFiles[0].sha = 'f' * 40 }
+        Assert-Refused { Confirm-CiVersionPullRequest RedSalamanders/RedXe $pr '1.1' }
+        $pr.changed_files = 2
+        Assert-Refused { Confirm-CiVersionPullRequest RedSalamanders/RedXe $pr '1.1' }
+    } finally {
+        & $module {
+            param($Original)
+            Set-Item Function:script:Invoke-CiApi -Value $Original.Api
+            Set-Item Function:script:Get-CiReleaseFile -Value $Original.File
+        } $before
+    }
+}
+
 Invoke-Case 'Maintenance state is isolated from main and an unprotected line cannot qualify' {
     $module = Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.GitHub.psm1') -PassThru
     $before = & $module { (Get-Command Invoke-CiApi).ScriptBlock }
