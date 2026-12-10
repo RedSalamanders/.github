@@ -35,6 +35,11 @@ function New-CiProjectContext {
             if($Phase -cnotin @('ReleaseTestBuild','ReleaseTest')){throw 'Isolated candidate batches cannot enter production or another native role.'}
             [void](Assert-CiCandidateExecutionBatch -Descriptor $batch)
         }
+        if ($batch.Contains('sourceBranch') -and
+            ($batch.sourceBranch -cnotmatch '^maintenance/[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$' -or
+            $env:GITHUB_REF -cne "refs/heads/$($batch.sourceBranch)" -or $batch.runId -cne $env:GITHUB_RUN_ID)) {
+            throw 'Maintenance qualification requires its original admitted branch and workflow run.'
+        }
         $actual = New-CiInputDescriptor $Root
         if ($batch.repository -cne $project.repository -or $batch.commit -cne $actual.commit -or
             $batch.nativeDigest -cne $actual.nativeDigest -or $batch.engine.ref -cne $project.engine.ref -or
@@ -76,6 +81,12 @@ function Test-CiProjectConfiguration {
     [CmdletBinding()]
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Context)
     $project = $Context.project
+    if ($project.kind -ceq 'application' -and -not $project.Contains('versionBase')) {
+        Import-Module (Join-Path $PSScriptRoot 'Ci.VersionResource.psm1') -Scope Local
+        $resource = Get-CiVersionResource $project.repository
+        $path = Assert-CiContainedPath $Context.root (Join-Path $Context.root $resource.path)
+        $null = Read-CiVersionResource $resource ([IO.File]::ReadAllText($path))
+    }
     if ($project.engine.ref -eq ('0' * 40) -and -not $Context.development) { throw 'A placeholder engine pin cannot pass CI.' }
     if (@($project.exclude | Where-Object {$_ -match '^\*{1,2}(?:/\*)?\.[mM][dD]$'}).Count) {
         throw 'Markdown exclusions must name owned prose locations or guides; an extension-wide exclusion can hide runtime/test inputs. Update the reviewed manifest through Update-ProjectPin.ps1.'
@@ -92,8 +103,12 @@ function Test-CiProjectConfiguration {
     if (-not (Test-Path -LiteralPath $adapter -PathType Leaf)) { throw 'The declared project adapter is missing.' }
     $lf=[string][char]10
     $crlf=[string][char]13+$lf
-    if ($project.kind -ceq 'sdk' -and (Test-Path -LiteralPath (Join-Path $Context.root '.github/workflows/publish.yml'))) {
-        throw 'SDK ZIPs are internal qualification artifacts; a publication workflow is forbidden.'
+    if ($project.kind -ceq 'sdk') {
+        foreach ($publicationWorkflow in @('publish.yml', 'project-release.yml')) {
+            if (Test-Path -LiteralPath (Join-Path $Context.root ".github/workflows/$publicationWorkflow")) {
+                throw 'SDK ZIPs are internal qualification artifacts; a publication workflow is forbidden.'
+            }
+        }
     }
     $templates=@(Get-CiProjectWorkflowTemplates -Project $project)
     $core=@($templates.Name)

@@ -14,14 +14,17 @@ function Assert-CiApplicationPublication {
 function Get-CiPublicationPlan {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][string]$RunId,[Parameter(Mandatory)][string]$EngineRef,
-        [Parameter(Mandatory)][string]$Directory)
+        [Parameter(Mandatory)][string]$Directory,[string]$SourceBranch='main')
+    Assert-CiReleaseBranchName $SourceBranch
     if($RunId -cnotmatch '^[1-9][0-9]*$' -or $EngineRef -cnotmatch '^[a-f0-9]{40}$'){throw 'Invalid qualification run or engine identity.'}
     $project=Read-CiProject $Root
     Assert-CiApplicationPublication $project
     if($project.engine.ref -cne $EngineRef){throw 'Publication engine and trusted main pin differ.'}
     $run=Invoke-CiApi "repos/$($project.repository)/actions/runs/$RunId"
     if($run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.path -cne '.github/workflows/qualify.yml' -or
-        $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne 'main' -or [int]$run.run_attempt -ne 1){throw 'Select an original successful main Release qualification run, not an old CI or rerun.'}
+        $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne $SourceBranch -or [int]$run.run_attempt -ne 1){
+        throw "Select an original successful Release qualification run for $SourceBranch."
+    }
     $Directory=Assert-CiContainedPath $Root $Directory
     if(Test-Path -LiteralPath $Directory){throw 'Publication requires a fresh artifact directory; never combine different downloads.'}
     [void][IO.Directory]::CreateDirectory($Directory)
@@ -30,12 +33,14 @@ function Get-CiPublicationPlan {
     $descriptors=@(Get-ChildItem -LiteralPath $Directory -Recurse -Filter 'batch.json' -File)
     if($descriptors.Count -ne 1){throw 'Qualification admission artifact is missing, expired or ambiguous.'}
     $batch=Get-Content -LiteralPath $descriptors[0].FullName -Raw|ConvertFrom-Json -AsHashtable
-    if($batch.repository -cne $project.repository -or $batch.runId -cne $RunId -or $batch.commit -cne $run.head_sha -or $batch.engine.ref -cne $EngineRef){throw 'Qualification run, source or engine provenance differs.'}
-    $state=(Read-CiState $project.repository).state
-    $current=New-CiInputDescriptor $Root
-    if(-not $state -or $state.outcome -cne 'succeeded' -or $state.runId -cne $RunId -or
-        $state.nativeDigest -cne $batch.nativeDigest -or $current.nativeDigest -cne $batch.nativeDigest -or
-        $current['productionSmokeVersion'] -ne $batch['productionSmokeVersion']){throw 'Later inputs or a failed attempt supersede this qualification. Publication never rebuilds.'}
+    if($batch.repository -cne $project.repository -or $batch.runId -cne $RunId -or $batch.commit -cne $run.head_sha -or
+        $batch.engine.ref -cne $EngineRef -or ($batch['sourceBranch'] ?? 'main') -cne $SourceBranch){
+        throw 'Qualification run, source branch or engine provenance differs.'
+    }
+    $bound = Get-CiReleaseInputDescriptor -Root $Root -Commit $batch.commit
+    if ($bound.nativeDigest -cne $batch.nativeDigest -or $bound.version -cne $batch.version -or
+        $bound['productionSmokeVersion'] -ne $batch['productionSmokeVersion']) { throw 'Qualification inputs differ from the committed source.' }
+    $project = Read-CiProject -Root $Root -Ref $batch.commit
     $null=Test-CiQualification -Directory $Directory -Descriptor $batch -Phase Complete -RunAttempt ([int]$run.run_attempt)
     $assets=[Collections.Generic.List[object]]::new()
     foreach($platform in @('x64','ARM64')){
@@ -78,14 +83,17 @@ function Publish-CiGitHubRelease {
     $repo=$Plan.project.repository;$tag=$Plan.tag
     $release=Invoke-CiApi "repos/$repo/releases/tags/$tag" -AllowNotFound
     $marker="Source: $($Plan.batch.commit)`nEngine: $($Plan.batch.engine.ref)`nNative inputs: $($Plan.batch.nativeDigest)"
+    $ref=Invoke-CiApi "repos/$repo/git/ref/tags/$tag" -AllowNotFound
+    if($ref -and ($ref.object.type -cne 'commit' -or $ref.object.sha -cne $Plan.batch.commit)){throw 'Existing version tag targets different source.'}
     if(-not $release){
         if($RequireExisting){throw 'Publish the qualified GitHub ZIP release before requesting winget.'}
-        $ref=Invoke-CiApi "repos/$repo/git/ref/tags/$tag" -AllowNotFound
-        if($ref -and ($ref.object.type -cne 'commit' -or $ref.object.sha -cne $Plan.batch.commit)){throw 'Existing version tag targets different source.'}
         $body=$marker+"`n`nQualified run: https://github.com/$repo/actions/runs/$($Plan.batch.runId)`n`n"+
             (($Plan.assets|ForEach-Object{"$($_.file): SHA256 $($_.sha256)"}) -join "`n")
         $release=Invoke-CiApi "repos/$repo/releases" -Method POST -Body @{tag_name=$tag;target_commitish=$Plan.batch.commit;name=$tag;body=$body;draft=$true;prerelease=$false}
     }elseif(-not ([string]$release.body).Contains($marker)){throw 'Existing release has different or absent source/engine provenance; no overwrite is allowed.'}
+    if ($release.draft -and $release.target_commitish -cne $Plan.batch.commit) {
+        throw 'Existing draft targets different source.'
+    }
     $expectedNames=@($Plan.assets.file)
     if(@($release.assets|Where-Object {$_.name -cnotin $expectedNames}).Count){throw 'Existing release contains unqualified assets.'}
     foreach($expected in $Plan.assets){
@@ -105,7 +113,9 @@ function Publish-CiGitHubRelease {
     if($release.draft){
         if($RequireExisting){throw 'winget requires a public, published ZIP release.'}
         if($EligibilityRoot){Assert-CiPublicationCurrent -Root $EligibilityRoot -Plan $Plan}
-        $release=Invoke-CiApi "repos/$repo/releases/$($release.id)" -Method PATCH -Body @{draft=$false}
+        $releaseSettings = @{draft=$false}
+        if ($Plan.batch['sourceBranch']) { $releaseSettings.make_latest = 'false' }
+        $release=Invoke-CiApi "repos/$repo/releases/$($release.id)" -Method PATCH -Body $releaseSettings
     }
     $ref=Invoke-CiApi "repos/$repo/git/ref/tags/$tag"
     if($ref.object.type -cne 'commit' -or $ref.object.sha -cne $Plan.batch.commit){throw 'Version tag does not target qualified source.'}
@@ -227,16 +237,19 @@ function Assert-CiPublicationCurrent {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][System.Collections.IDictionary]$Plan)
     Assert-CiApplicationPublication $Plan.project
-    $head=Get-CiMainHead $Plan.project.repository
-    $known=Invoke-CiGit $Root @('cat-file','-e',($head+'^{commit}')) -AllowFailure
-    if($known.exitCode -ne 0){
-        $null=Invoke-CiGit $Root @('-c','credential.helper=','-c','credential.helper=!gh auth git-credential','fetch','--no-tags','origin',$head)
+    $repo = $Plan.project.repository
+    $sourceBranch = $Plan.batch['sourceBranch'] ?? 'main'
+    $head = Get-CiReleaseBranchHead $repo $sourceBranch
+    $current = Get-CiReleaseInputDescriptor -Root $Root -Commit $head
+    if ($sourceBranch -cne 'main') {
+        $controller = Get-CiReleaseInputDescriptor -Root $Root -Commit (Get-CiMainHead $repo)
+        if ($controller.engine.ref -cne $Plan.batch.engine.ref) { throw 'The trusted main publication pin changed.' }
     }
-    $current=New-CiInputDescriptor $Root -Ref $head
-    $state=(Read-CiState $Plan.project.repository).state
+    $state=(Read-CiState $repo -SourceBranch $sourceBranch).state
     if($current.nativeDigest -cne $Plan.batch.nativeDigest -or $current['productionSmokeVersion'] -ne $Plan.batch['productionSmokeVersion'] -or
         -not $state -or $state.runId -cne $Plan.batch.runId -or
-        $state.nativeDigest -cne $Plan.batch.nativeDigest -or $state.outcome -cne 'succeeded'){throw 'Publication qualification was superseded or no longer passed.'}
+        $state.nativeDigest -cne $Plan.batch.nativeDigest -or $state.commit -cne $Plan.batch.commit -or
+        $state.outcome -cne 'succeeded'){throw 'Publication qualification was superseded or no longer passed.'}
 }
 
 function Test-CiProjectPublicationPreflight {

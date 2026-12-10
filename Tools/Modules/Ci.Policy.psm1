@@ -173,7 +173,7 @@ function Get-CiProjectWorkflowTemplates {
     $engine=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
     $paths=(Invoke-CiGit $engine @('ls-tree','-r','--name-only','-z','HEAD','--','Templates')).stdout.Split([char]0,[StringSplitOptions]::RemoveEmptyEntries)
     foreach($path in $paths){
-        if($path -cnotmatch '^Templates/[^/]+\.yml$' -or ($Project.kind -ceq 'sdk' -and $path -ceq 'Templates/publish.yml') -or
+        if($path -cnotmatch '^Templates/[^/]+\.yml$' -or ($Project.kind -ceq 'sdk' -and $path -cin @('Templates/publish.yml','Templates/project-release.yml')) -or
             ($Project.kind -cne 'sdk' -and $path -ceq 'Templates/sdk-inputs.yml')){continue}
         Get-Item -LiteralPath (Assert-CiContainedPath $engine (Join-Path $engine $path)) -ErrorAction Stop
     }
@@ -369,13 +369,22 @@ function New-CiInputDescriptor {
     param([Parameter(Mandatory)][string]$Root, [string]$Ref = 'HEAD')
     $commit = Resolve-CiCommit $Root $Ref
     $project = Read-CiProject $Root -Ref $commit
+    $versionResourcePath = ''
+    $versionBase = $project['versionBase']
+    if (-not $versionBase) {
+        Import-Module (Join-Path $PSScriptRoot 'Ci.VersionResource.psm1') -Scope Local
+        $resource = Get-CiVersionResource $project.repository
+        $versionResourcePath = $resource.path
+        $versionText = (Invoke-CiGit $Root @('show', "${commit}:$versionResourcePath")).stdout
+        $versionBase = (Read-CiVersionResource $resource $versionText).versionBase
+    }
     $raw = (Invoke-CiGit $Root @('ls-tree', '-r', '-z', '--full-tree', $commit)).stdout
     $inputs = [Collections.Generic.List[object]]::new()
     foreach ($entry in $raw.Split([char]0)) {
         if (-not $entry) { continue }
         if ($entry -notmatch '^(?<mode>[0-9]{6}) (?<type>blob|commit) (?<object>[a-f0-9]{40,64})\t(?<path>[\s\S]+)$') { throw 'Unreadable Git tree entry.' }
         $mode = $Matches.mode; $objectId = $Matches.object; $path = $Matches.path
-        if ((Get-CiPathDisposition $path $project).native) {
+        if ($path -ceq $versionResourcePath -or (Get-CiPathDisposition $path $project).native) {
             $inputs.Add([ordered]@{ path = $path; mode = $mode; object = $objectId })
         }
     }
@@ -384,7 +393,7 @@ function New-CiInputDescriptor {
     $identity = [ordered]@{ policyVersion = $project.policyVersion; repository = $project.repository; engine = $project.engine; inputs = $inputs.ToArray() }
     $descriptor = [ordered]@{ schemaVersion = 1; repository = $project.repository; commit = $commit; engine = $project.engine;
         policyVersion = $project.policyVersion; nativeDigest = (Get-CiSha256 ($identity | ConvertTo-Json -Depth 12 -Compress));
-        buildNumber = [int]$buildNumberText; version = "$($project.versionBase).$buildNumberText"; inputCount = $inputs.Count }
+        buildNumber = [int]$buildNumberText; version = "$versionBase.$buildNumberText"; inputCount = $inputs.Count }
     if ($project.Contains('productionSmokeVersion')) { $descriptor.productionSmokeVersion = $project.productionSmokeVersion }
     return $descriptor
 }

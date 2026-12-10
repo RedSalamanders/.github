@@ -1,12 +1,33 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1') -ErrorAction Stop
+$script:useGitHubCli = $false
+
+function Enable-CiGitHubCliAuthentication {
+    if ($env:GITHUB_ACTIONS -ceq 'true') { throw 'Hosted GitHub operations require their explicitly scoped token.' }
+    $script:useGitHubCli = $true
+}
 
 function Invoke-CiApi {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Route, [ValidateSet('GET','POST','PUT','PATCH','DELETE')][string]$Method = 'GET',
         [AllowNull()][object]$Body, [switch]$AllowNotFound)
     if ($Route -notmatch '^repos/RedSalamanders/(\.github|RedSalamander|DxUi|RedXe|RedPrism|RedTilde|RedMonitor)(?:/[A-Za-z0-9_./?=&%+-]+)?$') { throw 'API route is outside the reviewed organization/repositories.' }
+    if ($script:useGitHubCli) {
+        $arguments = @('api', '--hostname', 'github.com', '--method', $Method, '-H', 'X-GitHub-Api-Version: 2026-03-10', $Route)
+        $PSNativeCommandUseErrorActionPreference = $false
+        $reply = if ($PSBoundParameters.ContainsKey('Body')) {
+            $Body | ConvertTo-Json -Depth 30 -Compress | & gh @arguments --input - 2>&1
+        } else { & gh @arguments 2>&1 }
+        if ($LASTEXITCODE -ne 0) {
+            $status = [regex]::Match(($reply -join "`n"), '\(HTTP ([0-9]{3})\)').Groups[1].Value
+            if ($AllowNotFound -and $status -ceq '404') { return $null }
+            if ($status) { throw "GitHub $Method $Route refused with HTTP $status." }
+            throw 'GitHub CLI authentication or connectivity failed. Check gh auth status.'
+        }
+        if ($reply) { return ($reply -join "`n") | ConvertFrom-Json }
+        return
+    }
     if (-not $env:GH_TOKEN) { throw 'GH_TOKEN is required for this GitHub operation.' }
     $arguments = @{ Uri = ('https://api.github.com/' + $Route); Method = $Method; TimeoutSec = 60;
         Headers = @{ Authorization = ('Bearer ' + $env:GH_TOKEN); Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' } }
@@ -33,10 +54,45 @@ function Get-CiMainHead {
     return [string]$ref.object.sha
 }
 
+function Assert-CiReleaseBranchName {
+    param([Parameter(Mandatory)][string]$Branch)
+    if ($Branch -cne 'main' -and $Branch -cnotmatch '^maintenance/[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$') {
+        throw 'Choose main or a named maintenance/<line> branch.'
+    }
+}
+
+function Get-CiReleaseBranchHead {
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Branch)
+    Assert-CiReleaseBranchName $Branch
+    if ($Branch -ceq 'main') { return Get-CiMainHead $Repository }
+
+    $metadata = Invoke-CiApi "repos/$Repository/branches/$([uri]::EscapeDataString($Branch))"
+    if ($metadata.name -cne $Branch -or -not $metadata.protected -or $metadata.commit.sha -cnotmatch '^[a-f0-9]{40}$') {
+        throw "Maintenance branch $Branch must be protected and resolve to an exact commit."
+    }
+    return [string]$metadata.commit.sha
+}
+
+function Get-CiReleaseInputDescriptor {
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit)
+    if ((Invoke-CiGit $Root @('cat-file','-e',($Commit + '^{commit}')) -AllowFailure).exitCode -ne 0) {
+        $null = Invoke-CiGit $Root @('-c','credential.helper=','-c','credential.helper=!gh auth git-credential','fetch','--no-tags','origin',$Commit)
+    }
+    return New-CiInputDescriptor -Root $Root -Ref $Commit
+}
+
+function Get-CiStateRef {
+    param([string]$Branch)
+    Assert-CiReleaseBranchName $Branch
+    if ($Branch -ceq 'main') { return 'ci-state' }
+    return "ci-state-$Branch"
+}
+
 function Read-CiState {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Repository)
-    $ref = Invoke-CiApi "repos/$Repository/git/ref/heads/ci-state" -AllowNotFound
+    param([Parameter(Mandatory)][string]$Repository, [string]$SourceBranch = 'main')
+    $stateRef = Get-CiStateRef $SourceBranch
+    $ref = Invoke-CiApi "repos/$Repository/git/ref/heads/$stateRef" -AllowNotFound
     if ($null -eq $ref) { return @{ head = ''; state = $null } }
     $head = [string]$ref.object.sha
     if ($head -notmatch '^[a-f0-9]{40}$') { throw 'Invalid CI-state ref identity.' }
@@ -45,6 +101,7 @@ function Read-CiState {
     $json = [Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($file.content))
     $state = $json | ConvertFrom-Json -AsHashtable
     if ($state.schemaVersion -ne 1 -or $state.repository -cne $Repository -or
+        ($state['sourceBranch'] ?? 'main') -cne $SourceBranch -or
         $state.nativeDigest -notmatch '^[a-f0-9]{64}$' -or $state.commit -notmatch '^[a-f0-9]{40}$' -or
         $state.runId -notmatch '^\d+$' -or $state.outcome -notin @('running','succeeded','failed','cancelled')) { throw 'Invalid persistent CI state; qualification cannot be inferred.' }
     return @{ head = $head; state = $state }
@@ -54,7 +111,9 @@ function Write-CiState {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][System.Collections.IDictionary]$State,
         [AllowEmptyString()][Parameter(Mandatory)][string]$ExpectedHead)
-    $current = Read-CiState $Repository
+    $sourceBranch = $State['sourceBranch'] ?? 'main'
+    $stateRef = Get-CiStateRef $sourceBranch
+    $current = Read-CiState $Repository -SourceBranch $sourceBranch
     if ($current.head -cne $ExpectedHead) { throw 'CI-state lease changed before publication; refuse a concurrent overwrite.' }
     $blob = Invoke-CiApi "repos/$Repository/git/blobs" -Method POST -Body @{ content = ($State | ConvertTo-Json -Depth 20 -Compress); encoding = 'utf-8' }
     $tree = Invoke-CiApi "repos/$Repository/git/trees" -Method POST -Body @{ tree = @(@{ path = 'state.json'; mode = '100644'; type = 'blob'; sha = $blob.sha }) }
@@ -63,10 +122,10 @@ function Write-CiState {
         message = "CI admission $($State.runId): $($State.outcome)"; tree = $tree.sha; parents = @($parent) }
     if ($ExpectedHead) {
         # Both contenders have the captured parent. Only one sibling can fast-forward the ref.
-        $null = Invoke-CiApi "repos/$Repository/git/refs/heads/ci-state" -Method PATCH -Body @{ sha = $commit.sha; force = $false }
+        $null = Invoke-CiApi "repos/$Repository/git/refs/heads/$stateRef" -Method PATCH -Body @{ sha = $commit.sha; force = $false }
     } else {
         # A concurrent initial creation receives 422; it must not consume the candidate.
-        $null = Invoke-CiApi "repos/$Repository/git/refs" -Method POST -Body @{ ref = 'refs/heads/ci-state'; sha = $commit.sha }
+        $null = Invoke-CiApi "repos/$Repository/git/refs" -Method POST -Body @{ ref = "refs/heads/$stateRef"; sha = $commit.sha }
     }
     return [string]$commit.sha
 }
@@ -91,10 +150,12 @@ function Set-CiQualificationStatus {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Commit,
         [ValidateSet('pending','success','failure','error')][string]$Status,
-        [Parameter(Mandatory)][string]$Description, [Parameter(Mandatory)][string]$RunId)
+        [Parameter(Mandatory)][string]$Description, [Parameter(Mandatory)][string]$RunId, [string]$SourceBranch = 'main')
+    Assert-CiReleaseBranchName $SourceBranch
+    $context = if ($SourceBranch -ceq 'main') { 'main-qualification' } else { "$SourceBranch-qualification" }
     if ($Commit -notmatch '^[a-f0-9]{40}$' -or $RunId -notmatch '^\d+$') { throw 'Invalid qualification status identity.' }
     $null = Invoke-CiApi "repos/$Repository/statuses/$Commit" -Method POST -Body @{
-        state = $Status; context = 'main-qualification'; description = $Description.Substring(0, [Math]::Min(140, $Description.Length));
+        state = $Status; context = $context; description = $Description.Substring(0, [Math]::Min(140, $Description.Length));
         target_url = "https://github.com/$Repository/actions/runs/$RunId" }
 }
 
@@ -144,16 +205,27 @@ function Invoke-CiAdmission {
     $candidate = New-CiInputDescriptor $Root
     if ($candidate.commit -cne $Commit -or $candidate.engine.ref -cne $EngineRef -or $env:GITHUB_REPOSITORY -cne $candidate.repository) { throw 'Admission source, repository or engine identity mismatch.' }
     $run = Invoke-CiApi "repos/$($candidate.repository)/actions/runs/$RunId"
+    $sourceBranch = [string]$run.head_branch
+    Assert-CiReleaseBranchName $sourceBranch
     if ($run.path -cne '.github/workflows/qualify.yml' -or $run.event -cne 'workflow_dispatch' -or
-        $run.head_branch -cne 'main' -or $run.head_sha -cne $Commit) { throw 'Admission requires the exact source of its trusted main workflow.' }
-    $head = Get-CiMainHead $candidate.repository
-    $record = Read-CiState $candidate.repository
+        $env:GITHUB_REF -cne "refs/heads/$sourceBranch" -or $run.head_sha -cne $Commit) {
+        throw 'Admission requires the exact source of the qualification workflow.'
+    }
+    if ($sourceBranch -cne 'main') {
+        $project = Read-CiProject $Root
+        if ($Mode -cne 'manual' -or $project.kind -cne 'application') {
+            throw 'Maintenance Release qualification requires explicit application dispatch.'
+        }
+        $candidate.sourceBranch = $sourceBranch
+    }
+    $head = Get-CiReleaseBranchHead $candidate.repository $sourceBranch
+    $record = Read-CiState $candidate.repository -SourceBranch $sourceBranch
     $state = if ($record.state) { Resolve-CiStateOutcome $record.state } else { $null }
     $decision = Get-CiAdmissionDecision $candidate $state $head $true -Retry:$Retry
     if ($decision.action -ne 'admit') {
         if ($decision.action -eq 'retain') {
             $status = switch ($decision.outcome) { 'succeeded' { 'success' }; 'running' { 'pending' }; default { 'failure' } }
-            Set-CiQualificationStatus $candidate.repository $candidate.commit $status "Inputs already admitted; retained $($decision.outcome)." ([string]$state.runId)
+            Set-CiQualificationStatus $candidate.repository $candidate.commit $status "Inputs already admitted; retained $($decision.outcome)." ([string]$state.runId) -SourceBranch $sourceBranch
         }
         Write-Host "No native admission: $($decision.action), $($decision.reason)."
         return @{ admitted = $false; decision = $decision }
@@ -178,7 +250,7 @@ function Invoke-CiAdmission {
     $candidate.admittedAt = [DateTimeOffset]::UtcNow.ToString('o')
     $candidate.mode = $Mode
     $stateHead = Write-CiState $candidate.repository $candidate $record.head
-    Set-CiQualificationStatus $candidate.repository $candidate.commit pending 'Admitted: both native test branches must pass before production.' $RunId
+    Set-CiQualificationStatus $candidate.repository $candidate.commit pending 'Admitted: both native test branches must pass before production.' $RunId -SourceBranch $sourceBranch
     return @{ admitted = $true; descriptor = $candidate; stateHead = $stateHead }
 }
 
@@ -187,23 +259,24 @@ function Complete-CiBatch {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Descriptor,
         [Parameter(Mandatory)][string]$Root,
         [ValidateSet('succeeded','failed','cancelled')][string]$Outcome)
-    $record = Read-CiState $Descriptor.repository
+    $sourceBranch = $Descriptor['sourceBranch'] ?? 'main'
+    $record = Read-CiState $Descriptor.repository -SourceBranch $sourceBranch
     if (-not $record.state -or $record.state.runId -cne $Descriptor.runId -or $record.state.nativeDigest -cne $Descriptor.nativeDigest) { throw 'Batch completion cannot overwrite another admitted run.' }
     $state = $record.state
     $state.outcome = $Outcome
     $state.finishedAt = [DateTimeOffset]::UtcNow.ToString('o')
     $null = Write-CiState $Descriptor.repository $state $record.head
     $status = if ($Outcome -eq 'succeeded') { 'success' } else { 'failure' }
-    Set-CiQualificationStatus $Descriptor.repository $Descriptor.commit $status "Native qualification $Outcome; run $($Descriptor.runId)." ([string]$Descriptor.runId)
+    Set-CiQualificationStatus $Descriptor.repository $Descriptor.commit $status "Native qualification $Outcome; run $($Descriptor.runId)." ([string]$Descriptor.runId) -SourceBranch $sourceBranch
     # Complete a prose-only head's pending status only after matching its native inputs.
-    $head = Get-CiMainHead $Descriptor.repository
+    $head = Get-CiReleaseBranchHead $Descriptor.repository $sourceBranch
     if ($head -cne $Descriptor.commit) {
         $null = Invoke-CiGit $Root @('-c','credential.helper=','-c','credential.helper=!gh auth git-credential','fetch','--no-tags','origin',$head)
         $current = New-CiInputDescriptor $Root -Ref $head
         if ($current.nativeDigest -ceq $Descriptor.nativeDigest) {
-            Set-CiQualificationStatus $Descriptor.repository $head $status "Unchanged native inputs; qualification $Outcome." ([string]$Descriptor.runId)
+            Set-CiQualificationStatus $Descriptor.repository $head $status "Unchanged native inputs; qualification $Outcome." ([string]$Descriptor.runId) -SourceBranch $sourceBranch
         }
     }
 }
 
-Export-ModuleMember -Function Invoke-CiApi, Get-CiMainHead, Read-CiState, Write-CiState, Resolve-CiStateOutcome, Set-CiQualificationStatus, Wait-CiMainQuiet, Invoke-CiCoordinator, Invoke-CiAdmission, Complete-CiBatch
+Export-ModuleMember -Function Enable-CiGitHubCliAuthentication, Invoke-CiApi, Get-CiMainHead, Assert-CiReleaseBranchName, Get-CiReleaseBranchHead, Get-CiReleaseInputDescriptor, Read-CiState, Write-CiState, Resolve-CiStateOutcome, Set-CiQualificationStatus, Wait-CiMainQuiet, Invoke-CiCoordinator, Invoke-CiAdmission, Complete-CiBatch

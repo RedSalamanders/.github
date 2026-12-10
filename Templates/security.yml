@@ -1,7 +1,7 @@
 name: Security without native builds
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'maintenance/**']
   push:
     branches: [main]
   schedule:

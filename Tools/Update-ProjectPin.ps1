@@ -11,6 +11,7 @@ Exact clean engine commit currently checked out beside this command.
 .OUTPUTS
 Updated .ci/project.json, canonical CI callers, .clang-format and .editorconfig,
 common blocks in .gitattributes and .gitignore, and the adopted native build policy block in AGENTS.md.
+Moves application version identity to its committed version resource after verifying that the old value matches.
 Removes an SDK's unchanged legacy publication caller.
 Replaces the original **/*.md exclusion with owned prose patterns and adds each agent harness path the exclusions
 lack (Get-CiHarnessExclusions); explicit runtime includes still take precedence.
@@ -29,12 +30,22 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $engine=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Import-Module (Join-Path $PSScriptRoot 'Modules/Ci.Policy.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Modules/Ci.VersionResource.psm1')
 $project=Read-CiProject $Root
 if((Resolve-CiCommit $engine HEAD) -cne $EngineRef -or (Invoke-CiGit $engine @('status','--porcelain','--untracked-files=all')).stdout.Trim()){
     throw 'Use the exact clean reviewed engine commit; a mutable development checkout cannot publish a pin.'
 }
 $old=$project.engine.ref
 $project.engine.ref=$EngineRef
+if ($project.kind -ceq 'application' -and $project.Contains('versionBase')) {
+    $resource = Get-CiVersionResource $project.repository
+    $committedVersion = Invoke-CiGit $Root @('show', "HEAD:$($resource.path)") -AllowFailure
+    if ($committedVersion.exitCode -eq 0) {
+        $version = Read-CiVersionResource $resource $committedVersion.stdout
+        if ([string]$version.versionBase -cne $project.versionBase) { throw 'The committed version header and the old manifest version differ.' }
+        $project.Remove('versionBase')
+    }
+}
 $exclusions=[Collections.Generic.List[string]]::new()
 foreach($pattern in $project.exclude){
     $replacement=if($pattern -ceq '**/*.md'){@('README.md','AGENTS.md','CLAUDE.md','CHANGELOG.md','Specs/**/*.md','Tests/README.md','.github/skills/**/*.md')}else{@($pattern)}

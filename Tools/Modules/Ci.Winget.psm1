@@ -18,7 +18,9 @@ function Invoke-CiWingetApi {
     try{return Invoke-RestMethod @requestArguments}catch [Microsoft.PowerShell.Commands.HttpResponseException]{
         $status=[int]$_.Exception.Response.StatusCode
         if($AllowNotFound -and $status -eq 404){return $null}
-        throw "winget GitHub operation refused with HTTP $status; retained manifests and remote state were not overwritten."
+        $endpoint = $Route -creplace '^repos/[^/]+/winget-pkgs/?', ''
+        if (-not $endpoint) { $endpoint = 'fork metadata' }
+        throw "WinGet GitHub $Method $endpoint returned HTTP $status."
     }
 }
 
@@ -67,8 +69,9 @@ function Submit-CiWinget {
             foreach($attempt in 1..12){$metadata=& $api "repos/$fork" -AllowNotFound;if($metadata){break};Start-Sleep -Seconds 5}
         }
         if(-not $metadata -or -not $metadata.fork -or $metadata.parent.full_name -cne 'microsoft/winget-pkgs'){throw 'The publication fork is not the upstream winget repository.'}
+        if(-not $metadata.permissions.push){throw 'The publication credential lacks push access on the WinGet fork.'}
         $master=& $api 'repos/microsoft/winget-pkgs/git/ref/heads/master'
-        $commit=& $api "repos/microsoft/winget-pkgs/git/commits/$($master.object.sha)"
+        $commit=& $api "repos/$fork/git/commits/$($master.object.sha)"
         $treeRows=foreach($path in $identity.ManifestHashes.Keys){
             $local=Join-Path $ManifestDirectory ([IO.Path]::GetFileName($path))
             if((& $contentHash -Bytes ([IO.File]::ReadAllBytes($local))) -cne $identity.ManifestHashes[$path]){throw 'Prepared manifests changed before submission.'}

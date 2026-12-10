@@ -74,7 +74,10 @@ function Initialize-CiPinnedSdkInput {
         [Parameter(Mandatory)][ValidateRange(1,65535)][int]$ApiRevision)
     # A verified isolated candidate may read the same immutable dependency inputs.
     # It never receives a main cache scope or a production role.
-    $main=$env:GITHUB_REF -ceq 'refs/heads/main'
+    $releaseBranch = $env:GITHUB_REF -ceq 'refs/heads/main' -or
+        ($Context.batch['sourceBranch'] -cmatch '^maintenance/[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$' -and
+        $env:GITHUB_REF -ceq "refs/heads/$($Context.batch.sourceBranch)" -and
+        $Context.batch.runId -ceq $env:GITHUB_RUN_ID)
     $candidate=$false
     if($Context.phase -ceq 'ReleaseTestBuild' -and $env:GITHUB_REF -clike 'refs/heads/ci-native/*'){
         Import-Module (Join-Path $PSScriptRoot 'Ci.CandidateExecution.psm1')
@@ -82,8 +85,8 @@ function Initialize-CiPinnedSdkInput {
     }
     # Do not give PR code a main/cache writer context, or emulate hosted admission locally.
     if($env:CI_NATIVE_BUILDS_DISABLED -eq 'true' -or -not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
-        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or (-not $main -and -not $candidate) -or
-        $Context.phase -cnotin @('ReleaseTestBuild','Production')){throw 'Automatic SDK preparation requires admitted hosted main Release builds or a bound isolated candidate test build.'}
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or (-not $releaseBranch -and -not $candidate) -or
+        $Context.phase -cnotin @('ReleaseTestBuild','Production')){throw 'Automatic SDK preparation requires admitted hosted Release branch builds or a bound isolated candidate test build.'}
     $native=if($Context.platform -ceq 'x64'){'X64'}elseif($Context.platform -ceq 'ARM64'){'Arm64'}else{throw 'Invalid native SDK platform.'}
     if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -cne $native -or
         [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -cne $native){throw 'SDK preparation requires the matching native host.'}

@@ -119,6 +119,11 @@ includes retain precedence. Historical source/artifact manifests remain readable
 
 Operator actions start from the product's main branch. Formatting names an open same-repository PR and explicitly requests new checks after its narrow fast-forward commit. Manual native retry requires retry=true for already admitted inputs. Extended qualification selects Debug, ASan Debug or Release and Normal or Full scope; it cannot qualify a public release. Publication selects an original successful main qualification run and defaults to Prepare. Release promotes its ZIPs, and Winget requires the published anonymous URLs and native install evidence before submitting manifests with the dedicated credential.
 
+From an application checkout, open the [project release picker](Specs/ProjectRelease.md) with
+`pwsh -NoProfile -STA -File ./.ci-engine/Tools/Start-ProjectRelease.ps1`. Select the branch and version, then choose
+**Release** or **Release + WinGet**. The action merges the version PR through normal GitHub checks and obtains the
+qualified ZIPs before publishing. The GitHub **Project release** action also offers **Preview**.
+
 No release or winget submission is part of engine validation. Ninety-day qualification artifacts may expire: operators then run an explicit fresh native qualification rather than reconstructing old ZIPs. Public reusable workflows let public and private products share the engine without changing product visibility.
 
 The winget idempotency implementation derives from the MIT-licensed RedSalamander module; its original notice is retained in [ThirdParty/RedSalamander/LICENSE.txt](ThirdParty/RedSalamander/LICENSE.txt). This does not assign a license to an application.

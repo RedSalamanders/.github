@@ -213,6 +213,11 @@ and [artifact download requires target Actions read access](https://docs.github.
 
 Manual extended qualification retains existing Debug/ASan, stress and paired-performance obligations; removing timers does not waive them. The common action offers Normal and Full scope; a project whose normal suite is already Full uses that same canonical suite. RedSalamander's automatic normal suite is CI and its explicit Full remains separate. Paired-performance diagnostic A/A is not qualification. Product release and winget publication require an explicit default-branch action. Publication verifies a successful qualified batch and promotes the exact existing ZIPs without rebuilding or restamping. Missing or expired evidence refuses publication. Retries cannot overwrite an existing asset or create duplicate winget changes.
 
+[Project release](ProjectRelease.md) owns version selection, the version PR and end-to-end release routing for the five
+applications. The trusted default-branch caller can select a protected maintenance line. The selected line's explicit
+Release qualification uses branch-local state and the same two native gates as main. The publisher checks the selected
+line's current input identity and the current main engine pin before promotion.
+
 Manual diagnostic qualification additionally selects All (the compatibility default), x64 or ARM64. A compiler-free
 selection job validates that exact value and emits only the selected runner entries; invalid values fail before
 checkout or native setup. Single-architecture diagnostic evidence establishes only its recorded scope and never
