@@ -1,0 +1,102 @@
+name: Project release
+on:
+  workflow_call:
+    inputs:
+      engine_ref:
+        type: string
+        required: true
+      source_branch:
+        type: string
+        required: true
+      version:
+        type: string
+      version_pr:
+        type: string
+      operation:
+        type: string
+        required: true
+    secrets:
+      WINGET_TOKEN:
+        required: false
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    permissions:
+      checks: read
+      contents: write
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: RedSalamanders/.github
+          ref: ${{ inputs.engine_ref }}
+          path: .ci-engine
+          persist-credentials: false
+      - id: plan
+        name: Preview the version or wait for its normal PR merge
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RELEASE_ENGINE: ${{ inputs.engine_ref }}
+          CI_RELEASE_BRANCH: ${{ inputs.source_branch }}
+          CI_RELEASE_VERSION: ${{ inputs.version }}
+          CI_RELEASE_PR: ${{ inputs.version_pr }}
+          CI_RELEASE_OPERATION: ${{ inputs.operation }}
+        run: |
+          if ($env:CI_RELEASE_OPERATION -cnotin @('Preview', 'Release', 'Release + WinGet')) { throw 'Unknown release operation.' }
+          ./.ci-engine/Tools/Invoke-ProjectRelease.ps1 -Stage Plan -EngineRef $env:CI_RELEASE_ENGINE -SourceBranch $env:CI_RELEASE_BRANCH -VersionBase $env:CI_RELEASE_VERSION -VersionPr $env:CI_RELEASE_PR -Preview:($env:CI_RELEASE_OPERATION -ceq 'Preview')
+  qualify:
+    needs: plan
+    if: inputs.operation != 'Preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 335
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      run: ${{ steps.qualify.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: RedSalamanders/.github
+          ref: ${{ inputs.engine_ref }}
+          path: .ci-engine
+          persist-credentials: false
+      - id: qualify
+        name: Obtain the original two-architecture Release qualification
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RELEASE_ENGINE: ${{ inputs.engine_ref }}
+          CI_RELEASE_BRANCH: ${{ inputs.source_branch }}
+          CI_RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: ./.ci-engine/Tools/Invoke-ProjectRelease.ps1 -Stage Qualify -EngineRef $env:CI_RELEASE_ENGINE -SourceBranch $env:CI_RELEASE_BRANCH -Commit $env:CI_RELEASE_COMMIT
+  publish:
+    needs: qualify
+    if: inputs.operation == 'Release' || inputs.operation == 'Release + WinGet'
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      actions: read
+      contents: write
+    with:
+      engine_ref: ${{ inputs.engine_ref }}
+      source_branch: ${{ inputs.source_branch }}
+      qualification_run: ${{ needs.qualify.outputs.run }}
+      operation: ${{ inputs.operation }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

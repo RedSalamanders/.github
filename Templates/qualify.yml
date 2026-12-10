@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Exact current main SHA, or main for an explicit run
+        description: Exact source SHA. Blank uses the selected branch head.
         type: string
-        default: main
+        default: ''
       mode:
         description: automatic is reserved for the verified quiet-window coordinator
         type: string
@@ -33,7 +33,7 @@ concurrency:
   queue: max
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (inputs.mode == 'manual' && startsWith(github.ref, 'refs/heads/maintenance/'))
     uses: RedSalamanders/.github/.github/workflows/native.yml@@ENGINE@
     with:
       engine_ref: @ENGINE@

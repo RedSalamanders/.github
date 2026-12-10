@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Atomically admits an exact main candidate in the serialized native workflow lane.
+Atomically admits an exact main or manually selected maintenance source in the serialized native workflow lane.
 .PARAMETER Root
 Candidate checkout.
 .PARAMETER Commit

@@ -10,7 +10,9 @@
     "propertyNames": { "enum": ["schemaVersion", "repository", "engine", "kind"] }
   },
   "else": {
-    "required": ["policyVersion", "adapter", "include", "exclude", "formatRoots", "versionBase", "winget"],
+    "required": ["policyVersion", "adapter", "include", "exclude", "formatRoots", "winget"],
+    "if": { "properties": { "kind": { "const": "sdk" } } },
+    "then": { "required": ["versionBase"] },
     "properties": { "repository": { "pattern": "^RedSalamanders/(RedSalamander|DxUi|RedXe|RedPrism|RedTilde|RedMonitor)$" } }
   },
   "properties": {

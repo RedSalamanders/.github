@@ -964,8 +964,10 @@ Invoke-Case 'Manual native admission retains a failed input until explicit retry
     $names=@('Invoke-CiApi','Get-CiMainHead','Read-CiState','Write-CiState','Set-CiQualificationStatus')
     $originals=& $module {param($Names) $saved=@{};foreach($name in $Names){$saved[$name]=(Get-Command $name).ScriptBlock};return $saved} $names
     $oldRepository=$env:GITHUB_REPOSITORY
+    $oldRef=$env:GITHUB_REF
     try{
         $env:GITHUB_REPOSITORY=$candidate.repository
+        $env:GITHUB_REF='refs/heads/main'
         & $module {
             param($Candidate)
             $script:admissionCandidate=$Candidate
@@ -992,6 +994,7 @@ Invoke-Case 'Manual native admission retains a failed input until explicit retry
         Assert-Equal '42' $retry.descriptor.runId
     }finally{
         $env:GITHUB_REPOSITORY=$oldRepository
+        $env:GITHUB_REF=$oldRef
         & $module {param($Saved) foreach($key in $Saved.Keys){Set-Item ("Function:script:"+$key) -Value $Saved[$key]}} $originals
     }
 }
@@ -1022,11 +1025,11 @@ Invoke-Case 'winget transport creates one exact manifest PR and reuses it on ret
                 $route=$Uri.Replace('https://api.github.com/','')
                 $bodyData=if($Body){$Body|ConvertFrom-Json -AsHashtable}else{@{}}
                 if($route -ceq 'user'){return [pscustomobject]@{login='ci-fixture'}}
-                if($route -ceq 'repos/ci-fixture/winget-pkgs'){return @{fork=$true;parent=@{full_name='microsoft/winget-pkgs'}}}
+                if($route -ceq 'repos/ci-fixture/winget-pkgs'){return @{fork=$true;parent=@{full_name='microsoft/winget-pkgs'};permissions=@{push=$true}}}
                 if($route -ceq 'repos/microsoft/winget-pkgs/git/ref/heads/master'){return @{object=@{sha=('a'*40)}}}
                 if($route -like 'repos/microsoft/winget-pkgs/contents/*'){return @()}
                 if($route.StartsWith('repos/microsoft/winget-pkgs/pulls?')){if($script:mockPr){return $script:mockPr};return @()}
-                if($route -ceq ('repos/microsoft/winget-pkgs/git/commits/'+('a'*40))){return @{tree=@{sha=('b'*40)}}}
+                if($route -ceq ('repos/ci-fixture/winget-pkgs/git/commits/'+('a'*40))){return @{tree=@{sha=('b'*40)}}}
                 if($route -ceq 'repos/ci-fixture/winget-pkgs/git/blobs'){
                     $sha=[guid]::NewGuid().ToString('N').PadRight(40,'0')
                     $script:mockBlobs[$sha]=$bodyData.content
@@ -3582,6 +3585,7 @@ exit 7
 }
 
 . (Join-Path $PSScriptRoot 'DesktopLease.Cases.ps1')
+. (Join-Path $PSScriptRoot 'Release.Cases.ps1')
 
 $failed = @($script:rows | Where-Object { -not $_.passed }).Count
 $summary = [ordered]@{ schemaVersion = 1; passed = $failed -eq 0; executed = $script:rows.Count; failed = $failed; cases = $script:rows.ToArray() }

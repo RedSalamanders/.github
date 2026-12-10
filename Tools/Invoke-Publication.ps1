@@ -4,11 +4,14 @@ Prepares immutable qualified ZIP promotion, explicitly publishes its release, or
 .PARAMETER Root
 Trusted main project checkout. No project script is executed.
 .PARAMETER RunId
-Original successful qualify.yml run.
+Original successful qualify.yml run for the selected branch.
+.PARAMETER SourceBranch
+Source of the qualified ZIPs. Defaults to main.
 .PARAMETER EngineRef
 Exact reviewed engine pin.
 .PARAMETER Operation
-Prepare is read-only remotely. Release publishes ZIPs; Winget requires the existing public release.
+Prepare is read-only remotely. Release publishes ZIPs. Winget retries an existing release.
+Release + WinGet publishes the ZIPs before the native installer and submission jobs.
 .OUTPUTS
 Qualified ZIPs, publication.json and optional winget manifests beneath .build/publication.
 .NOTES
@@ -18,23 +21,23 @@ Trusted main manual dispatch only. Never compiles, rebuilds, restamps or overwri
 #>
 [CmdletBinding()]
 param([string]$Root='.',[Parameter(Mandatory)][string]$RunId,[Parameter(Mandatory)][string]$EngineRef,
-    [ValidateSet('Prepare','Release','Winget')][string]$Operation='Prepare')
+    [ValidateSet('Prepare','Release','Winget','Release + WinGet')][string]$Operation='Prepare',[string]$SourceBranch='main')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'Modules/Ci.Publication.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Modules/Ci.GitHub.psm1')
 if($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main'){throw 'Publication requires an explicit trusted-main action.'}
 $directory=Join-Path ([IO.Path]::GetFullPath($Root)) ('.build/publication/'+$env:GITHUB_RUN_ID)
-$plan=Get-CiPublicationPlan -Root $Root -RunId $RunId -EngineRef $EngineRef -Directory $directory
+$plan=Get-CiPublicationPlan -Root $Root -RunId $RunId -EngineRef $EngineRef -Directory $directory -SourceBranch $SourceBranch
 Test-CiProjectPublicationPreflight -Root ([IO.Path]::GetFullPath($Root)) -Plan $plan
-if($Operation -eq 'Winget'){
+if($Operation -in @('Winget','Release + WinGet')){
     $metadata=Invoke-CiApi "repos/$($plan.project.repository)"
     if($metadata.private -or -not $plan.project.winget){throw 'winget requires a public application repository.'}
-    $null=Publish-CiGitHubRelease $plan -RequireExisting -Anonymous
+    if($Operation -eq 'Winget'){ $null=Publish-CiGitHubRelease $plan -RequireExisting -Anonymous }
 }
 if($plan.project.winget -and $plan.project.winget.Contains('license') -and $plan.project.winget.license){
     $null=New-CiWingetManifest $plan (Join-Path $directory 'winget')
-}elseif($Operation -eq 'Winget'){throw 'Explicit product licensing is still required before winget.'}
+}elseif($Operation -in @('Winget','Release + WinGet')){throw 'Explicit product licensing is still required before winget.'}
 $plan|ConvertTo-Json -Depth 25|Set-Content -LiteralPath (Join-Path $directory 'publication.json') -Encoding utf8
 if($env:GITHUB_OUTPUT){Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value @(('directory='+$directory),('version='+$plan.batch.version))}
 Write-Host "Prepared exact ZIP promotion for $($plan.project.repository) $($plan.batch.version), operation $Operation."
