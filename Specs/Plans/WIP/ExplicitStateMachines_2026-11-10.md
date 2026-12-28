@@ -1,13 +1,13 @@
 # I62 Explicit state machines across the shared CI engine and organization tooling
 
-Status: **ACTIVE — plan only; code implementation has not started.**
+Status: **ACTIVE.** Slice S5 implements the RedXe shared-engine follow-ups. The other slices remain open.
 Priority: P1 integration reliability, developer ergonomics (DX) and agent safety (AX).
 Owner: organization CI and tooling owner, coordinated with each project's build/test owner.
 Prepared: 2026-11-10.
 Planned-at commit: `cd5e327b63d8acd4904f107a8b1b7d177103842d` (`RedSalamanders/.github`).
-Scope: `RedSalamanders/.github` shared coordinator, admission, release publication, SDK consumer witness leases, and cross-repository Pattern D state-record convergence with `DxUi`, `RedSalamander`, `RedTilde`, `RedPrism`, `RedXe`, and `RedMonitor`.
+Scope: `RedSalamanders/.github` shared coordinator, admission, release publication, SDK consumer witness leases, evidence receipt publication, vcpkg checkout recovery, and cross-repository Pattern D state-record convergence with `DxUi`, `RedSalamander`, `RedTilde`, `RedPrism`, `RedXe`, and `RedMonitor`.
 
-- **Owning contracts**: [shared engine guidance](../../../AGENTS.md), [shared CI contract](../../CI.md), [integration candidates contract](../../Integration_Candidates.md), [SDK cache contract](../../SDK_Cache.md), and [emergency merge contract](../../EmergencyMerge.md).
+- **Owning contracts**: [shared engine guidance](../../../AGENTS.md), [shared CI contract](../../CI.md), [project commands contract](../../ProjectCommands.md), [integration candidates contract](../../Integration_Candidates.md), [SDK cache contract](../../SDK_Cache.md), and [emergency merge contract](../../EmergencyMerge.md).
 - **Coordinated plans**: [I61 testing and integration acceleration](TestingAndIntegrationAcceleration_2026-11-09.md) owns candidate integration acceleration, ABI-indexed cache reuse, and hosted rollout (`S0`–`S10`). This plan (`I62`) owns explicit discriminated state transitions (`Pattern D`) and three concrete state-tearing repairs (`ISM-26`) inside the shared engine, plus alignment with the six client repositories' sibling `ExplicitStateMachines_2026-11-10.md` plans. Merging or executing an engine slice does not implicitly advance any consumer's `.ci/project.json` pin.
 
 ## 1. Inspected snapshot and mandatory pre-execution drift check
@@ -111,6 +111,11 @@ function Resolve-CiReleaseTagState {
 5. **Slice S4 — Cross-repository Pattern D alignment & opt-in consumer pin bumps**:
    - Coordinate shared Pattern D rules (`prContractClosure` + open-PR `headRefOid` verification, non-zero exit on mid-run file mutation, `Global\` mutexes with `ERROR_SHARING_VIOLATION` retry, staged atomic `.tmp` moves) with the six sibling `ExplicitStateMachines_2026-11-10.md` plans.
    - Only after `RedSalamanders/.github` `main` checks pass, update `.ci/project.json` + `.github/workflows/*.yml` engine pins in each consumer via `Tools/Update-ProjectPin.ps1` in dedicated, explicitly authorized PRs.
+6. **Slice S5 — Evidence publication and vcpkg checkout recovery**
+   - [RedXe Slice 6](https://github.com/RedSalamanders/RedXe/blob/3a11f9aa97cc336c7b354fc5e52bc78d5f1f71f7/Specs/Plans/WIP/ExplicitStateMachines_2026-11-10.md) moved the shared portion of `RX-SM-24` and failed checkout staging here. On engine base `c6658101`, [Ci.TestRunEvidence.psm1](../../../Tools/Modules/Ci.TestRunEvidence.psm1) acquired `.evidence-publication.lock` with one attempt. Add a bounded retry for Win32 sharing violations during compatibility receipt publication. Keep the artifact capture lease fail-fast.
+   - [Ci.VcpkgCheckout.psm1](../../../Tools/Modules/Ci.VcpkgCheckout.psm1) left the fresh stage after a clone, pin verification, or rename failure. Remove that attempt's owned stage in `finally`, preserving the original error and other checkouts.
+   - Require the scoped testing fixture to prove publication waits and preserves both receipts, and the native toolchain fixture to prove failed restore cleanup and retry. Record the durable behavior in [ProjectCommands.md](../../ProjectCommands.md).
+   - This slice can land independently of S1–S3. Keep RedXe pinned until I62 lands, with consumer adoption handled separately under S4.
 
 ## 5. Validation commands and expected outcomes
 
@@ -118,13 +123,16 @@ Run every check below locally (and verify on both `windows-latest` and `ubuntu-2
 
 ```powershell
 pwsh -NoProfile -File ./Tools/Test-Workflows.ps1 -Root .
-pwsh -NoProfile -File ./Tests/Test-Engine.ps1 -TestRoot (Join-Path ([IO.Path]::GetTempPath()) 'rsci-i62-tests')
+pwsh -NoProfile -File ./Tests/Test-Engine.ps1 -TestRoot Z:/RedSalamander.Perf
 pwsh -NoProfile -File ./Tests/Test-DependencyStatus.ps1
-pwsh -NoProfile -File ./Tests/Test-SdkCache.ps1 -TestRoot (Join-Path ([IO.Path]::GetTempPath()) 'rsci-i62-sdk')
+pwsh -NoProfile -File ./Tests/Test-SdkCache.ps1 -TestRoot Z:/RedSalamander.Perf
+pwsh -NoProfile -File ./Tests/Test-ScopedTesting.ps1 -TestRoot Z:/RedSalamander.Perf
+pwsh -NoProfile -File ./Tests/Test-NativeToolchain.ps1
 ```
 
 - **Static / syntax gate**: `Test-Workflows.ps1` exits `0` with zero YAML/action/permission mismatches.
 - **Behavioral engine gate**: `Test-Engine.ps1`, `Test-DependencyStatus.ps1`, and `Test-SdkCache.ps1` exit `0` on Windows and Linux without touching live GitHub repositories or drive-root folders.
+- **S5 behavioral coverage.** `Test-ScopedTesting.ps1` exercises actual Windows file sharing, and `Test-NativeToolchain.ps1` exercises failed clone and pin selection cleanup on Windows and Linux.
 - **Hosted PR gate**: `Shared CI engine` (`dependency-review`, `engine behavior (ubuntu-24.04)`, `engine behavior (windows-latest)`, `hosted winget`) passes green.
 
 ## 6. Out-of-scope boundaries, rollback and stop conditions
@@ -137,10 +145,10 @@ pwsh -NoProfile -File ./Tests/Test-SdkCache.ps1 -TestRoot (Join-Path ([IO.Path]:
 - **Stop conditions**:
   - Stop immediately if a change to `Ci.GitHub.psm1` or `Ci.Publication.psm1` would alter the wire schema of `refs/heads/ci-state` in a way that older consumer pins cannot read; keep `ci-state` JSON backward-compatible.
   - Stop if `Test-Engine.ps1` or `Test-SdkCache.ps1` exhibits platform-specific file-sharing differences between Linux (`ubuntu-24.04`) and Windows (`windows-latest`) until both platforms pass deterministically.
-- **Rollback**: Each slice `S1`–`S3` is an independent pure-PowerShell commit; revert the slice commit if hosted `engine behavior` regresses; consumers remain unaffected while pinned to prior engine SHAs.
+- **Rollback**: Revert the affected slice commit if hosted `engine behavior` regresses. Consumer pins keep their original engine SHAs until adoption.
 
 ## 7. Done criteria and closeout
 
-1. Slices `S0`–`S3` implemented with passing local and hosted Windows + Ubuntu behavioral suites (`Test-Workflows.ps1`, `Test-Engine.ps1`, `Test-DependencyStatus.ps1`, `Test-SdkCache.ps1`).
-2. Durable state-transition invariants merged into [CI.md](../../CI.md), [Integration_Candidates.md](../../Integration_Candidates.md), and [SDK_Cache.md](../../SDK_Cache.md).
+1. Slices `S0`–`S3` and `S5` implemented with passing local and hosted Windows + Ubuntu validation from Section 5.
+2. Durable state-transition invariants merged into [CI.md](../../CI.md), [ProjectCommands.md](../../ProjectCommands.md), [Integration_Candidates.md](../../Integration_Candidates.md), and [SDK_Cache.md](../../SDK_Cache.md).
 3. Move this file from `Specs/Plans/WIP/ExplicitStateMachines_2026-11-10.md` to `Specs/Plans/Done/ExplicitStateMachines_2026-11-10.md`, remove its `I62` row from `Specs/Plans/WIP/README.md`, and add its completed record to [Done/README.md](../Done/README.md).

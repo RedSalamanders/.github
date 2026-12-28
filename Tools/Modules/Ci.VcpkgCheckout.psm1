@@ -48,6 +48,24 @@ function Set-CiVcpkgCheckoutCommit([string] $Path, [string] $Repository, [string
     $null = Invoke-CiVcpkgGit $Path @('config', 'core.longpaths', 'true')
 }
 
+function Remove-CiVcpkgCheckoutStage([IO.DirectoryInfo] $Directory) {
+    $windows = [OperatingSystem]::IsWindows()
+    foreach ($entry in $Directory.EnumerateFileSystemInfos()) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            # Unlink directory junctions without asking Windows to unmount them.
+            if ($windows -and $entry -is [IO.DirectoryInfo]) { $entry.Delete() }
+            else { [IO.File]::Delete($entry.FullName) }
+        } elseif ($entry -is [IO.DirectoryInfo]) {
+            Remove-CiVcpkgCheckoutStage $entry
+        } else {
+            # Git objects may be read-only. This is an ordinary file in the owned clone.
+            if ($windows -and $entry.IsReadOnly) { $entry.IsReadOnly = $false }
+            $entry.Delete()
+        }
+    }
+    $Directory.Delete()
+}
+
 function Initialize-CiVcpkgCheckout {
     <#
     .SYNOPSIS
@@ -63,8 +81,8 @@ function Initialize-CiVcpkgCheckout {
     .DESCRIPTION
     Reuses clean existing clones, completes recoverable older clones and fetches only
     missing sources. Fresh clones use a short staging path beneath the project build root and are published
-    only after Git verifies the requested worktree. Leaves bootstrap and install leases
-    to the product caller.
+    only after Git verifies the requested worktree. Failed attempts discard their owned
+    stage. Leaves bootstrap and install leases to the product caller.
     #>
     [CmdletBinding()]
     param(
@@ -87,14 +105,28 @@ function Initialize-CiVcpkgCheckout {
         $stage = Assert-CiContainedPath -Root $root -Path (Join-Path $buildRoot $stageName)
         [void][IO.Directory]::CreateDirectory($parent)
         if (Test-Path -LiteralPath $stage) { throw "Managed vcpkg staging path is occupied: $stage" }
-        $null = Invoke-CiVcpkgGit $root @('clone', '--no-hardlinks', '--no-checkout', '--', $Repository, $stage)
-        Set-CiVcpkgCheckoutCommit $stage $Repository $commit $true
+        $null = New-Item -ItemType Directory -Path $stage
+        try {
+            $null = Invoke-CiVcpkgGit $root @('clone', '--no-hardlinks', '--no-checkout', '--', $Repository, $stage)
+            Set-CiVcpkgCheckoutCommit $stage $Repository $commit $true
 
-        $stage = Assert-CiContainedPath -Root $buildRoot -Path $stage
-        $stage = Assert-CiContainedPath -Root $root -Path $stage
-        $path = Assert-CiContainedPath -Root $buildRoot -Path $path
-        $path = Assert-CiContainedPath -Root $root -Path $path
-        [IO.Directory]::Move($stage, $path)
+            $stage = Assert-CiContainedPath -Root $buildRoot -Path $stage
+            $stage = Assert-CiContainedPath -Root $root -Path $stage
+            $path = Assert-CiContainedPath -Root $buildRoot -Path $path
+            $path = Assert-CiContainedPath -Root $root -Path $path
+            [IO.Directory]::Move($stage, $path)
+            $stage = $null
+        } finally {
+            if ($stage) {
+                try {
+                    $owned = Assert-CiContainedPath -Root $buildRoot -Path $stage
+                    $owned = Assert-CiContainedPath -Root $root -Path $owned
+                    if ([IO.Directory]::Exists($owned)) { Remove-CiVcpkgCheckoutStage ([IO.DirectoryInfo]::new($owned)) }
+                } catch {
+                    Write-Warning -WarningAction Continue "Could not remove failed vcpkg checkout stage '$stage': $($_.Exception.Message)"
+                }
+            }
+        }
         return
     }
 
