@@ -1,6 +1,6 @@
 # I62 Explicit state machines across the shared CI engine and organization tooling
 
-Status: **ACTIVE.** Slice S1 implements dead-run recovery and the native batch verdict. Slice S5 implements the RedXe shared-engine follow-ups. Slices S0, S2, S3 and S4 remain open.
+Status: **ACTIVE.** Slices S1 and S2 implement dead-run recovery, the native batch verdict and release tag verification. Slice S5 implements the RedXe shared-engine follow-ups. Slices S0, S3 and S4 remain open.
 Priority: P1 integration reliability, developer ergonomics (DX) and agent safety (AX).
 Owner: organization CI and tooling owner, coordinated with each project's build/test owner.
 Prepared: 2026-11-10.
@@ -53,7 +53,7 @@ Applying Pattern D uniformly across the remaining shared-engine modules resolves
 | ID | Owning module & function | Current implicit behavior & reachable failure | Target explicit transition |
 | --- | --- | --- | --- |
 | `ISM-26a` | `Invoke-CiCoordinator` in [Ci.GitHub.psm1](../../../Tools/Modules/Ci.GitHub.psm1) (`L115`–`L136`) vs `Invoke-CiAdmission` (`L138`–`L186`) | When a prior `qualify.yml` run died abnormally while `refs/heads/ci-state` held `outcome = 'running'`, a subsequent prose-only push enters `Invoke-CiCoordinator`, synthesizes a failed outcome in memory (`L121`–`L126`), and exits early on the non-native decision **without calling `Write-CiState`** (unlike `Invoke-CiAdmission` at `L174`). Subsequent `Assert-CiPublicationCurrent` checks in [Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1) keep seeing stale `outcome = 'running'` on `refs/heads/ci-state`. | Model `ci-state` recovery as an explicit `CiCoordinatorState` (`Idle`, `QuietPending`, `RunningLive`, `RunningAbandonedRecovered`, `Terminal`). Whenever `RunningAbandonedRecovered` is entered, persist the recovered terminal record via `Write-CiState` before evaluating the prose/native branch. |
-| `ISM-26b` | `Publish-CiGitHubRelease` in [Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1) (`L72`–`L125`) | On a resumed draft release, `Publish-CiGitHubRelease` `PATCH`es the GitHub Release from `draft = $true` to `draft = $false` (`L87`–`L109`) *before* verifying whether an existing `refs/tags/$tag` already points at a different commit SHA, allowing GitHub to publish the release against a mismatched pre-existing tag before the SHA assertion runs. | Compute a pure `ReleaseTagPrecheck` (`MissingWillCreate`, `MatchesTargetCommit`, `ConflictWrongCommit`) *before* `PATCH`ing `draft = $false`; throw immediately on `ConflictWrongCommit` while the release is still safely a draft. |
+| `ISM-26b` | `Publish-CiGitHubRelease` in [Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1) | The initial tag check runs before ZIP staging. A tag created or moved during staging can point at a different commit when the draft becomes public. | Resolve the tag again after staging and the final eligibility check. Create and reread any missing tag at the qualified commit. Only `MatchesTargetCommit` permits `PATCH draft = $false`. |
 | `ISM-26c` | `Close-CiPinnedSdkInput` in [Ci.SdkConsumer.psm1](../../../Tools/Modules/Ci.SdkConsumer.psm1) (`L256`–`L272`) | `Open-CiPinnedSdkInput` writes a per-lease metadata file under `.build/sdk-leases/<guid>.json` alongside the open `FileShare::Read \| Delete` witness stream, and `Close-CiPinnedSdkInput` disposes `$InputBytes.Witness.Stream` (`L270`) without removing the lease metadata file on clean close, accumulating stale lease records across builds. | Track explicit lease phase (`Open` -> `Closed`) and remove the witness metadata `.json` file inside the `finally` block of `Close-CiPinnedSdkInput` immediately after `$InputBytes.Witness.Stream.Dispose()`. |
 
 ### 3.2 Complete 6-module state-machine inventory
@@ -62,36 +62,17 @@ Applying Pattern D uniformly across the remaining shared-engine modules resolves
 | --- | --- | --- | --- |
 | `7.1` | Quiet-window coordinator & dead-run recovery ([Ci.GitHub.psm1](../../../Tools/Modules/Ci.GitHub.psm1), [Invoke-Coordinator.ps1](../../../Tools/Invoke-Coordinator.ps1), [Invoke-Admission.ps1](../../../Tools/Invoke-Admission.ps1)) | `ci-state` records the commit, run ID and outcome (`running`, `succeeded`, `failed` or `cancelled`). Recovery was split between coordinator and admission (`ISM-26a`). | Shared `Resolve-CiPersistedState` returns `Idle`, `Terminal`, `LiveRunActive` or `DeadRunRecovered`. It persists recovery through `Write-CiState` before quiet-window or retention decisions. |
 | `7.2` | Native batch freeze & completion ([Ci.Candidate.psm1](../../../Tools/Modules/Ci.Candidate.psm1), [Complete-Batch.ps1](../../../Tools/Complete-Batch.ps1)) | Frozen admission descriptor and x64/ARM64 regression receipts determine production readiness. | The gate checks `CandidateBatchVerdict` exhaustively before production. Its kinds are `ReadyForProduction`, `BlockedFailedGate`, `SupersededByHead` and `Incomplete`. Completion verifies the verdict against the exact source checkout before recording success. |
-| `7.3` | GitHub Release draft, asset sync & publication ([Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1)) | Procedural draft lookup + asset upload + `PATCH draft = $false` before tag verification (`ISM-26b`) | Explicit `GitHubReleaseState` (`Kind` in `'PublishedVerified' \| 'DraftResumable' \| 'Missing' \| 'TagConflict'`) verifying `refs/tags/$tag` target SHA before undrafting. |
+| `7.3` | GitHub Release draft, asset sync & publication ([Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1)) | Tag verification ran before asset sync and after undrafting (`ISM-26b`). | `Resolve-CiGitHubReleaseState` selects `PublishedVerified`, `DraftResumable`, `Missing` or `TagConflict`. The undraft operation requires a fresh verified `refs/tags/$tag` target. |
 | `7.4` | Winget manifest PR state machine ([Ci.WingetPublication.psm1](../../../Tools/Modules/Ci.WingetPublication.psm1)) | Closed `Kind` union (`'Published' \| 'Owned' \| 'None' \| 'Pending' \| 'Conflict'`) | Retain unchanged as the canonical Pattern D reference implementation. |
 | `7.5` | Immutable SDK cache & producer promotion ([Ci.SdkCache.psm1](../../../Tools/Modules/Ci.SdkCache.psm1), [Ci.SdkProducer.psm1](../../../Tools/Modules/Ci.SdkProducer.psm1)) | Staged extraction directory -> SHA-256 manifest verification -> atomic directory move | Retain clean staged-promotion state flow; document invariants in [SDK_Cache.md](../../SDK_Cache.md) as the model for client `DxUi` restore scripts. |
 | `7.6` | Pinned SDK consumer witness stream & lease ([Ci.SdkConsumer.psm1](../../../Tools/Modules/Ci.SdkConsumer.psm1)) | `$InputBytes.Closed` boolean + open witness stream + uncollected `.build/sdk-leases/<guid>.json` (`ISM-26c`) | Delete `$InputBytes.Witness.MetadataPath` (when present) inside `Close-CiPinnedSdkInput` `finally` after stream disposal; retain failed/abandoned markers only when integrity verification fails if required for diagnostics, or document exact cleanup rules in [SDK_Cache.md](../../SDK_Cache.md). |
 
-### 3.3 Target PowerShell blueprint
+### 3.3 Release tag verification
 
-```powershell
-function Resolve-CiReleaseTagState {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string] $Repository,
-        [Parameter(Mandatory)][string] $Tag,
-        [Parameter(Mandatory)][string] $ExpectedCommit
-    )
-    $ref = Invoke-CiApi -Method GET -Path "repos/$Repository/git/ref/tags/$Tag" -AllowNotFound
-    if ($null -eq $ref) {
-        return [pscustomobject]@{ Kind = 'Missing'; Tag = $Tag; ActualSha = $null }
-    }
-    $actualSha = [string]$ref.object.sha
-    if ($ref.object.type -ceq 'tag') {
-        $tagObj = Invoke-CiApi -Method GET -Path "repos/$Repository/git/tags/$actualSha"
-        $actualSha = [string]$tagObj.object.sha
-    }
-    if ($actualSha -ceq $ExpectedCommit) {
-        return [pscustomobject]@{ Kind = 'MatchesTargetCommit'; Tag = $Tag; ActualSha = $actualSha }
-    }
-    return [pscustomobject]@{ Kind = 'ConflictWrongCommit'; Tag = $Tag; ActualSha = $actualSha; ExpectedSha = $ExpectedCommit }
-}
-```
+`Resolve-CiReleaseTagState` in [Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1)
+reads the exact ref and follows annotated tag objects to the commit. It returns
+`Missing`, `MatchesTargetCommit` or `ConflictWrongCommit`. The publisher handles creation
+separately, using the qualified commit and a fresh ref read before undrafting.
 
 ## 4. Ordered implementation slices
 
@@ -106,7 +87,7 @@ function Resolve-CiReleaseTagState {
    - Grant the main push coordinator contents write permission in the reusable workflow and generated caller.
    - Introduce explicit `CandidateBatchVerdict` in [Ci.Candidate.psm1](../../../Tools/Modules/Ci.Candidate.psm1) and [Complete-Batch.ps1](../../../Tools/Complete-Batch.ps1), updating [CI.md](../../CI.md) and [Integration_Candidates.md](../../Integration_Candidates.md).
 3. **Slice S2 — Release tag-before-undraft verification (`ISM-26b`, `7.3`)**:
-   - Introduce `Resolve-CiReleaseTagState` / `GitHubReleaseState` in [Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1) and verify tag SHA prior to `PATCH draft = $false`. Update [CI.md](../../CI.md) publication invariants.
+   - Verify the version ref at the qualified commit prior to `PATCH draft = $false`, including for a resumed draft found in the release list. Record the invariant in [CI.md](../../CI.md).
 4. **Slice S3 — SDK consumer lease metadata cleanup (`ISM-26c`, `7.6`)**:
    - Update `Close-CiPinnedSdkInput` in [Ci.SdkConsumer.psm1](../../../Tools/Modules/Ci.SdkConsumer.psm1) to remove the lease metadata `.json` inside `finally` after disposing the witness stream, and document the witness lifecycle in [SDK_Cache.md](../../SDK_Cache.md).
 5. **Slice S4 — Cross-repository Pattern D alignment & opt-in consumer pin bumps**:
@@ -134,6 +115,7 @@ pwsh -NoProfile -File ./Tests/Test-NativeToolchain.ps1
 - **Static / syntax gate**: `Test-Workflows.ps1` exits `0` with zero YAML/action/permission mismatches.
 - **Behavioral engine gate**: `Test-Engine.ps1`, `Test-DependencyStatus.ps1`, and `Test-SdkCache.ps1` exit `0` on Windows and Linux without touching live GitHub repositories or drive-root folders.
 - **S1 behavioral coverage.** `Test-Engine.ps1` checks durable recovery from both entry points, the state parent used by a retry, the coordinator's job-scoped permission, all four batch verdicts and refusal to record a successful batch without matching evidence.
+- **S2 behavioral coverage.** `Test-Engine.ps1` checks initial and late tag conflicts, creation and readback order, annotated tag resolution, and reuse of a public release.
 - **S5 behavioral coverage.** `Test-ScopedTesting.ps1` exercises actual Windows file sharing, and `Test-NativeToolchain.ps1` exercises failed clone and pin selection cleanup on Windows and Linux.
 - **Hosted PR gate**: `Shared CI engine` (`dependency-review`, `engine behavior (ubuntu-24.04)`, `engine behavior (windows-latest)`, `hosted winget`) passes green.
 

@@ -11,6 +11,7 @@ Fetch and hash the same anonymous release URLs WinGet will use.
 GitHub release URL. No build, regeneration, post-qualification signing or asset overwrite.
 .NOTES
 Explicit trusted main publication action only. Repository write belongs only to this engine-only step.
+Verifies the version tag at the qualified commit before publishing a draft.
 .EXAMPLE
 ./Tools/Publish-Release.ps1 -Root . -Directory .build/prepared
 #>

@@ -236,6 +236,14 @@ and [artifact download requires target Actions read access](https://docs.github.
 
 Manual extended qualification retains existing Debug/ASan, stress and paired-performance obligations; removing timers does not waive them. The common action offers Normal and Full scope; a project whose normal suite is already Full uses that same canonical suite. RedSalamander's automatic normal suite is CI and its explicit Full remains separate. Paired-performance diagnostic A/A is not qualification. Product release and winget publication require an explicit default-branch action. Publication verifies a successful qualified batch and promotes the exact existing ZIPs without rebuilding or restamping. Missing or expired evidence refuses publication. Retries cannot overwrite an existing asset or create duplicate winget changes.
 
+After staging the qualified ZIPs and rechecking publication eligibility, the publisher
+resolves the exact version tag to the qualified commit before making a GitHub Release
+public. It follows annotated tags to their underlying commit. If the tag is absent,
+the publisher creates it at the qualified commit and verifies it by reading the ref
+again. A conflicting or unconfirmed tag leaves the release as a draft. Retries can
+reuse a matching tag and an exact draft found through the authenticated release list.
+The publisher also verifies the tag after undrafting and when reusing a public release.
+
 [Project release](ProjectRelease.md) owns version selection, the version PR and end-to-end release routing for the five
 applications. The trusted default-branch caller can select a protected maintenance line. The selected line's explicit
 Release qualification uses branch-local state and the same two native gates as main. The publisher checks the selected

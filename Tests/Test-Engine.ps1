@@ -884,6 +884,164 @@ Invoke-Case 'The global test gate needs both architecture receipts from the same
     Assert-Equal 'BlockedFailedGate' (Get-CiCandidateBatchVerdict $root $descriptor).Kind
     Assert-Refused { Test-CiQualification $root $descriptor Regression }
 }
+Invoke-Case 'GitHub release verifies the exact tag before undrafting a new or resumed release' {
+    $module = Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Publication.psm1') -PassThru
+    $original = & $module {
+        @{ api = (Get-Command Invoke-CiApi).ScriptBlock; asset = (Get-Command Assert-CiReleaseAsset).ScriptBlock }
+    }
+    $commit = 'a' * 40
+    $wrongCommit = 'b' * 40
+    $annotation = 'c' * 40
+    $archive = @{ file = 'Monitor.zip'; path = (Join-Path $runRoot 'Monitor.zip'); size = 10; sha256 = 'd' * 64 }
+    $plan = @{
+        project = @{ kind = 'application'; repository = 'RedSalamanders/RedMonitor' }
+        batch = @{ commit = $commit; engine = @{ ref = 'e' * 40 }; nativeDigest = 'f' * 64; runId = '42' }
+        tag = 'v0.1.1'
+        assets = @($archive)
+        directory = $runRoot
+    }
+
+    function Invoke-ReleaseFixture([string]$Mode, [string[]]$Tags) {
+        $fixture = @{
+            plan = $plan; annotation = $annotation
+            calls = [Collections.Generic.List[string]]::new()
+            tags = [Collections.Generic.Queue[string]]::new()
+            asset = @{ name = $archive.file; size = $archive.size; digest = 'sha256:' + $archive.sha256 }
+            release = $null
+        }
+        foreach ($target in $Tags) { $fixture.tags.Enqueue($target) }
+        if ($Mode -cne 'new') {
+            $fixture.release = @{
+                id = 21; tag_name = $plan.tag; target_commitish = $commit; draft = $Mode -ceq 'draft'
+                body = "Source: $commit`nEngine: $($plan.batch.engine.ref)`nNative inputs: $($plan.batch.nativeDigest)"
+                assets = @($fixture.asset)
+            }
+        }
+        & $module { param($State) $script:releaseFixture = $State } $fixture
+        $failure = $null
+        try {
+            $null = Publish-CiGitHubRelease -Plan $plan -RequireExisting:($Mode -ceq 'public')
+        } catch { $failure = $_.Exception.Message }
+        return @{ failure = $failure; calls = $fixture.calls -join ','; release = $fixture.release; remaining = $fixture.tags.Count }
+    }
+
+    try {
+        & $module {
+            function script:Invoke-CiApi {
+                param($Route, $Method = 'GET', $Body, [switch]$AllowNotFound)
+                $fixture = $script:releaseFixture
+                $repo = $fixture.plan.project.repository
+                $tag = $fixture.plan.tag
+                $commit = $fixture.plan.batch.commit
+                switch -CaseSensitive ($Route) {
+                    "repos/$repo/releases/tags/$tag" {
+                        $fixture.calls.Add('release-by-tag')
+                        if ($fixture.release -and -not $fixture.release.draft) { return $fixture.release }
+                        return $null
+                    }
+                    "repos/$repo/releases?per_page=100&page=1" {
+                        $fixture.calls.Add('release-list')
+                        if ($fixture.release) {
+                            return (1..100 | ForEach-Object { @{ tag_name = "v1.0.$_" } })
+                        }
+                        return @()
+                    }
+                    "repos/$repo/releases?per_page=100&page=2" {
+                        $fixture.calls.Add('release-list-next')
+                        return @($fixture.release)
+                    }
+                    "repos/$repo/git/ref/tags/$tag" {
+                        $fixture.calls.Add('tag-ref')
+                        $target = $fixture.tags.Dequeue()
+                        if ($target -ceq 'missing') { return $null }
+                        $type = if ($target -ceq $fixture.annotation) { 'tag' } else { 'commit' }
+                        return @{ ref = "refs/tags/$tag"; object = @{ type = $type; sha = $target } }
+                    }
+                    "repos/$repo/git/tags/$($fixture.annotation)" {
+                        $fixture.calls.Add('tag-object')
+                        return @{ sha = $fixture.annotation; object = @{ type = 'commit'; sha = $commit } }
+                    }
+                    "repos/$repo/releases" {
+                        $fixture.calls.Add('create-draft')
+                        if ($Method -cne 'POST' -or -not $Body.draft -or $Body.tag_name -cne $tag -or $Body.target_commitish -cne $commit) {
+                            throw 'Unexpected draft creation.'
+                        }
+                        $fixture.release = @{ id = 21; tag_name = $tag; target_commitish = $commit; draft = $true; assets = @() }
+                        return $fixture.release
+                    }
+                    "repos/$repo/git/refs" {
+                        $fixture.calls.Add('create-tag')
+                        if ($Method -cne 'POST' -or $Body.ref -cne "refs/tags/$tag" -or $Body.sha -cne $commit) {
+                            throw 'Unexpected tag creation.'
+                        }
+                        return @{ ref = $Body.ref; object = @{ type = 'commit'; sha = $Body.sha } }
+                    }
+                    "repos/$repo/releases/21" {
+                        $fixture.calls.Add('undraft')
+                        if ($Method -cne 'PATCH' -or $Body.draft -cne $false -or
+                            $Body.tag_name -cne $tag -or $Body.target_commitish -cne $commit) {
+                            throw 'Undrafting must name the qualified tag and commit.'
+                        }
+                        $fixture.release.draft = $false
+                        return $fixture.release
+                    }
+                    default { throw "Unexpected fixture API request $Method $Route." }
+                }
+            }
+            function script:Invoke-RestMethod {
+                param($Uri, $Method, $Headers, $InFile, $ContentType, $TimeoutSec)
+                $fixture = $script:releaseFixture
+                $fixture.calls.Add('upload')
+                if ($Method -cne 'POST' -or $InFile -cne $fixture.plan.assets[0].path) { throw 'Unexpected fixture upload.' }
+                $fixture.release.assets = @($fixture.asset)
+                return $fixture.asset
+            }
+            function script:Assert-CiReleaseAsset {
+                param($Asset, $Expected, $Repository, $Tag, $Directory, [switch]$Anonymous)
+                $script:releaseFixture.calls.Add('verify-asset')
+            }
+        }
+
+        $resume = 'release-by-tag,release-list,release-list-next,tag-ref'
+        $initialConflict = Invoke-ReleaseFixture draft @($wrongCommit)
+        Assert-Equal 'Existing version tag targets different source.' $initialConflict.failure
+        Assert-Equal $resume $initialConflict.calls
+        Assert-True $initialConflict.release.draft
+
+        $lateConflict = Invoke-ReleaseFixture draft @($commit, $wrongCommit)
+        Assert-Equal 'Release draft retained because its tag could not be verified against the qualified commit.' $lateConflict.failure
+        Assert-Equal "$resume,tag-ref" $lateConflict.calls
+        Assert-True $lateConflict.release.draft
+
+        $unconfirmed = Invoke-ReleaseFixture draft @('missing', 'missing', 'missing')
+        Assert-Equal 'Release draft retained because its tag could not be verified against the qualified commit.' $unconfirmed.failure
+        Assert-Equal "$resume,tag-ref,create-tag,tag-ref" $unconfirmed.calls
+        Assert-True $unconfirmed.release.draft
+
+        $matchingAnnotation = Invoke-ReleaseFixture draft @($annotation, $annotation, $annotation)
+        Assert-Equal $null $matchingAnnotation.failure
+        Assert-Equal "$resume,tag-object,tag-ref,tag-object,undraft,tag-ref,tag-object,verify-asset" $matchingAnnotation.calls
+        Assert-Equal $false $matchingAnnotation.release.draft
+        Assert-Equal 0 $matchingAnnotation.remaining
+
+        $fresh = Invoke-ReleaseFixture new @('missing', 'missing', $commit, $commit)
+        Assert-Equal $null $fresh.failure
+        Assert-Equal 'release-by-tag,release-list,tag-ref,create-draft,upload,tag-ref,create-tag,tag-ref,undraft,tag-ref,verify-asset' $fresh.calls
+        Assert-Equal $false $fresh.release.draft
+        Assert-Equal 0 $fresh.remaining
+
+        $published = Invoke-ReleaseFixture public @($commit, $commit)
+        Assert-Equal $null $published.failure
+        Assert-Equal 'release-by-tag,tag-ref,verify-asset,tag-ref,verify-asset' $published.calls
+    } finally {
+        & $module {
+            param($Previous)
+            Set-Item Function:script:Invoke-CiApi -Value $Previous.api
+            Set-Item Function:script:Assert-CiReleaseAsset -Value $Previous.asset
+            Remove-Item Function:script:Invoke-RestMethod
+        } $original
+    }
+}
 Invoke-Case 'winget manifests carry schema headers, use the ZIP nested executable and reject SDK, missing licensing and unsafe paths' {
     Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Publication.psm1')
     $root=New-Fixture 'winget-nested'
