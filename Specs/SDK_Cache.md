@@ -349,8 +349,11 @@ never pretend this SDK recipe is an execution of the previous source wrapper.
 MSBuild calls `Test-SdkConsumerLease.ps1` before compilation with the exact project/payload/profile and a
 unique operation witness. The guard checks owner PID plus creation time and an actual still-held file handle.
 PID existence or a surviving witness alone is insufficient. Closed, stale and other-profile settings refuse.
-Witnesses stay as diagnostic data after handles close; they grant no reuse authority. This prevents accidental
-direct/stale compilation; it is not a security boundary against a user controlling the local build process.
+The guard relies on a trusted local build process to prevent accidental direct or stale compilation.
+
+Pinned SDK cleanup closes the witness stream before removing that operation's JSON file. The same cleanup
+runs when acquisition or close fails, preserving the original error. A process interrupted before cleanup
+may leave an abandoned JSON file.
 
 This local seam does not authenticate an arbitrary hosted artifact. Use the following separate transport
 contract before opening imported bytes. Application adapter adoption, native architecture qualification,
