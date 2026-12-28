@@ -649,6 +649,22 @@ Case 'the profile lease refuses a concurrent run and lets Explain plan (B8)' {
         Assert-Run (Invoke-Runner $product @('-Platform', $hostPlatform, '-Configuration', 'Release', '-Scopes', 'Tooling')) -Token 'SELECTED_PASSED'
     } finally { Exit-ScopedProfileLease $lease }
     Require (-not [Environment]::GetEnvironmentVariable('CI_SCOPED_TESTING_LEASE')) 'Leaving the lease kept its handoff.'
+    if ($IsWindows) {
+        $name = "Ci.ScopedProfile.$($lease.Key)"
+        foreach ($mutexName in @("Global\$name", $name)) {
+            $blocker = [Threading.Mutex]::new($false, $mutexName)
+            $owned = $false
+            try {
+                $owned = $blocker.WaitOne(0)
+                Require $owned "Could not hold the fixture mutex $mutexName."
+                $result = Invoke-Runner $product @('-Platform', $hostPlatform)
+                Assert-Run $result -ExitCode 1 -Output @('Another test operation owns this checkout and profile')
+                Assert-Calls $result @()
+            } finally {
+                try { if ($owned) { $blocker.ReleaseMutex() } } finally { $blocker.Dispose() }
+            }
+        }
+    }
     Assert-Run (Invoke-Runner $product @('-Platform', $hostPlatform)) -Token 'SELECTED_PASSED'
 }
 
