@@ -8,6 +8,11 @@ Optional tools below remain manual diagnostics. Do not automatically admit shado
 campaigns, require their reports, delegate local obligations or adopt their results
 on main. No additional pre-merge native campaign is part of the accepted rollout.
 
+The [native batch verdict](CI.md#qualification-and-artifacts) governs production
+for an admission on main or a maintenance branch. `ReadyForProduction` requires
+verified x64 and ARM64 receipts from that exact admitted source and run. The
+isolated candidate tools below retain their manual diagnostic role.
+
 ## Independent producer metadata acquisition
 
 `Tools/Get-CandidateRunEnvelope.ps1` reacquires the current canonical candidate and

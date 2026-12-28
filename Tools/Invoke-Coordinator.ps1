@@ -8,8 +8,8 @@ GitHub push coordinator run identifier.
 .OUTPUTS
 Coordination diagnostics and main-qualification status.
 .NOTES
-Requires PowerShell 7.4, Git and a GitHub token with contents read, actions write and statuses write.
-Reads durable CI state, reports its real outcome, waits without native provisioning and dispatches qualify.yml.
+Requires PowerShell 7.4, Git and a GitHub token with contents write, actions write and statuses write.
+Persists recovery for an ended native run, reports the durable outcome and dispatches qualify.yml after the quiet window.
 Does not build, publish products, consume pending inputs or cancel an admitted pipeline.
 .EXAMPLE
 ./Tools/Invoke-Coordinator.ps1 -Root . -RunId $env:GITHUB_RUN_ID

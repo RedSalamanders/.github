@@ -1,6 +1,6 @@
 # I62 Explicit state machines across the shared CI engine and organization tooling
 
-Status: **ACTIVE.** Slice S5 implements the RedXe shared-engine follow-ups. The other slices remain open.
+Status: **ACTIVE.** Slice S1 implements dead-run recovery and the native batch verdict. Slice S5 implements the RedXe shared-engine follow-ups. Slices S0, S2, S3 and S4 remain open.
 Priority: P1 integration reliability, developer ergonomics (DX) and agent safety (AX).
 Owner: organization CI and tooling owner, coordinated with each project's build/test owner.
 Prepared: 2026-11-10.
@@ -60,8 +60,8 @@ Applying Pattern D uniformly across the remaining shared-engine modules resolves
 
 | # | Module | Current encoding | Target Pattern D design |
 | --- | --- | --- | --- |
-| `7.1` | Quiet-window coordinator & dead-run recovery ([Ci.GitHub.psm1](../../../Tools/Modules/Ci.GitHub.psm1), [Invoke-Coordinator.ps1](../../../Tools/Invoke-Coordinator.ps1), [Invoke-Admission.ps1](../../../Tools/Invoke-Admission.ps1)) | `ci-state` JSON (`outcome`: `pending \| running \| passed \| failed`, `headSha`, `runId`, `quietSinceUtc`) with split recovery in coordinator vs admission (`ISM-26a`) | Shared `Resolve-CiPersistedState` helper returning `Kind` (`QuietWaiting`, `LiveRunActive`, `DeadRunRecovered`, `ReadyToAdmit`, `ProseNoOp`) and persisting `DeadRunRecovered` via `Write-CiState` once. |
-| `7.2` | Integration candidate freeze & batch completion ([Ci.Candidate.psm1](../../../Tools/Modules/Ci.Candidate.psm1), [Complete-Batch.ps1](../../../Tools/Complete-Batch.ps1)) | Candidate SHA + stage pass booleans (`x64`, `ARM64` Release test gates before production/ZIP) | Explicit `CandidateBatchVerdict` (`Kind` in `'ReadyForProduction' \| 'BlockedFailedGate' \| 'SupersededByHead' \| 'Incomplete'`), checked exhaustively before starting production jobs. |
+| `7.1` | Quiet-window coordinator & dead-run recovery ([Ci.GitHub.psm1](../../../Tools/Modules/Ci.GitHub.psm1), [Invoke-Coordinator.ps1](../../../Tools/Invoke-Coordinator.ps1), [Invoke-Admission.ps1](../../../Tools/Invoke-Admission.ps1)) | `ci-state` records the commit, run ID and outcome (`running`, `succeeded`, `failed` or `cancelled`). Recovery was split between coordinator and admission (`ISM-26a`). | Shared `Resolve-CiPersistedState` returns `Idle`, `Terminal`, `LiveRunActive` or `DeadRunRecovered`. It persists recovery through `Write-CiState` before quiet-window or retention decisions. |
+| `7.2` | Native batch freeze & completion ([Ci.Candidate.psm1](../../../Tools/Modules/Ci.Candidate.psm1), [Complete-Batch.ps1](../../../Tools/Complete-Batch.ps1)) | Frozen admission descriptor and x64/ARM64 regression receipts determine production readiness. | The gate checks `CandidateBatchVerdict` exhaustively before production. Its kinds are `ReadyForProduction`, `BlockedFailedGate`, `SupersededByHead` and `Incomplete`. Completion verifies the verdict against the exact source checkout before recording success. |
 | `7.3` | GitHub Release draft, asset sync & publication ([Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1)) | Procedural draft lookup + asset upload + `PATCH draft = $false` before tag verification (`ISM-26b`) | Explicit `GitHubReleaseState` (`Kind` in `'PublishedVerified' \| 'DraftResumable' \| 'Missing' \| 'TagConflict'`) verifying `refs/tags/$tag` target SHA before undrafting. |
 | `7.4` | Winget manifest PR state machine ([Ci.WingetPublication.psm1](../../../Tools/Modules/Ci.WingetPublication.psm1)) | Closed `Kind` union (`'Published' \| 'Owned' \| 'None' \| 'Pending' \| 'Conflict'`) | Retain unchanged as the canonical Pattern D reference implementation. |
 | `7.5` | Immutable SDK cache & producer promotion ([Ci.SdkCache.psm1](../../../Tools/Modules/Ci.SdkCache.psm1), [Ci.SdkProducer.psm1](../../../Tools/Modules/Ci.SdkProducer.psm1)) | Staged extraction directory -> SHA-256 manifest verification -> atomic directory move | Retain clean staged-promotion state flow; document invariants in [SDK_Cache.md](../../SDK_Cache.md) as the model for client `DxUi` restore scripts. |
@@ -103,6 +103,7 @@ function Resolve-CiReleaseTagState {
      3. Clean `Open-CiPinnedSdkInput` / `Close-CiPinnedSdkInput` round-trip, asserting zero leftover `.build/sdk-leases/*.json` files after close while active leases remain protected against eviction.
 2. **Slice S1 — Coordinator dead-run recovery persistence & candidate batch verdict (`ISM-26a`, `7.1`, `7.2`)**:
    - Refactor dead-run recovery in [Ci.GitHub.psm1](../../../Tools/Modules/Ci.GitHub.psm1) into one shared transition helper called by both `Invoke-CiCoordinator` and `Invoke-CiAdmission` so `Write-CiState` persists dead-run recovery before prose short-circuiting.
+   - Grant the main push coordinator contents write permission in the reusable workflow and generated caller.
    - Introduce explicit `CandidateBatchVerdict` in [Ci.Candidate.psm1](../../../Tools/Modules/Ci.Candidate.psm1) and [Complete-Batch.ps1](../../../Tools/Complete-Batch.ps1), updating [CI.md](../../CI.md) and [Integration_Candidates.md](../../Integration_Candidates.md).
 3. **Slice S2 — Release tag-before-undraft verification (`ISM-26b`, `7.3`)**:
    - Introduce `Resolve-CiReleaseTagState` / `GitHubReleaseState` in [Ci.Publication.psm1](../../../Tools/Modules/Ci.Publication.psm1) and verify tag SHA prior to `PATCH draft = $false`. Update [CI.md](../../CI.md) publication invariants.
@@ -132,6 +133,7 @@ pwsh -NoProfile -File ./Tests/Test-NativeToolchain.ps1
 
 - **Static / syntax gate**: `Test-Workflows.ps1` exits `0` with zero YAML/action/permission mismatches.
 - **Behavioral engine gate**: `Test-Engine.ps1`, `Test-DependencyStatus.ps1`, and `Test-SdkCache.ps1` exit `0` on Windows and Linux without touching live GitHub repositories or drive-root folders.
+- **S1 behavioral coverage.** `Test-Engine.ps1` checks durable recovery from both entry points, the state parent used by a retry, the coordinator's job-scoped permission, all four batch verdicts and refusal to record a successful batch without matching evidence.
 - **S5 behavioral coverage.** `Test-ScopedTesting.ps1` exercises actual Windows file sharing, and `Test-NativeToolchain.ps1` exercises failed clone and pin selection cleanup on Windows and Linux.
 - **Hosted PR gate**: `Shared CI engine` (`dependency-review`, `engine behavior (ubuntu-24.04)`, `engine behavior (windows-latest)`, `hosted winget`) passes green.
 

@@ -1,6 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Ci.Policy.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Ci.Candidate.psm1') -Scope Local
 Import-Module (Join-Path $PSScriptRoot 'Ci.PackageSmoke.psm1') -Scope Local
 
 function Test-CiProductionReceipt {
@@ -57,13 +58,17 @@ function Test-CiProductionReceipt {
 function Test-CiQualification {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][System.Collections.IDictionary]$Descriptor,
-        [ValidateSet('Regression','Complete')][string]$Phase = 'Complete', [int]$RunAttempt)
-    foreach ($platform in @('x64','ARM64')) {
-        $regressions = @(Get-ChildItem -LiteralPath $Directory -Recurse -Filter "regression-$platform.json" -File)
-        if ($regressions.Count -ne 1) { throw "Exactly one $platform regression receipt is required." }
-        $receipt = Get-Content -LiteralPath $regressions[0].FullName -Raw | ConvertFrom-Json -AsHashtable
-        $null = Test-CiRegressionReceipt $receipt $Descriptor $platform
-        if ($Phase -eq 'Complete') {
+        [ValidateSet('Regression','Complete')][string]$Phase = 'Complete', [int]$RunAttempt, [string]$ExpectedCommit = '')
+    $verdict = Get-CiCandidateBatchVerdict -Directory $Directory -Descriptor $Descriptor -ExpectedCommit $ExpectedCommit
+    switch -CaseSensitive ($verdict.Kind) {
+        'ReadyForProduction' {}
+        'BlockedFailedGate' { throw "BlockedFailedGate. $($verdict.Reason)" }
+        'SupersededByHead' { throw "SupersededByHead. $($verdict.Reason)" }
+        'Incomplete' { throw "Incomplete. $($verdict.Reason)" }
+        default { throw "Unexpected candidate batch verdict '$($verdict.Kind)'." }
+    }
+    if ($Phase -eq 'Complete') {
+        foreach ($platform in @('x64','ARM64')) {
             $productions = @(Get-ChildItem -LiteralPath $Directory -Recurse -Filter "production-$platform.json" -File)
             if ($productions.Count -ne 1) { throw "Exactly one $platform production receipt is required." }
             $production = Get-Content -LiteralPath $productions[0].FullName -Raw | ConvertFrom-Json -AsHashtable

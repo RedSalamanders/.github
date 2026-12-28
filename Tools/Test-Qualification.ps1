@@ -9,6 +9,8 @@ Exact frozen batch descriptor; defaults to batch.json inside Directory.
 Regression verifies the global test gate; Complete also verifies production ZIP bytes.
 .PARAMETER RunAttempt
 Independently known GitHub run attempt for version 1 package smoke. Required in Complete for that evidence contract.
+.PARAMETER ExpectedCommit
+Optional exact source commit from the admission job. The retained batch and both regression receipts must match it.
 .OUTPUTS
 Verification result. Never changes an archive or compiles code.
 .NOTES
@@ -18,11 +20,12 @@ Requires PowerShell 7.4. Rejects missing, duplicate, stale, mixed, empty or chan
 #>
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Directory, [string]$Descriptor = '',
-    [ValidateSet('Regression','Complete')][string]$Phase = 'Complete', [int]$RunAttempt)
+    [ValidateSet('Regression','Complete')][string]$Phase = 'Complete', [int]$RunAttempt,
+    [ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit = '')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Modules/Ci.Artifacts.psm1') -ErrorAction Stop
 if (-not $Descriptor) { $Descriptor = Join-Path $Directory 'batch.json' }
 $batch = Get-Content -LiteralPath $Descriptor -Raw | ConvertFrom-Json -AsHashtable
-$null = Test-CiQualification -Directory $Directory -Descriptor $batch -Phase $Phase -RunAttempt $RunAttempt
+$null = Test-CiQualification -Directory $Directory -Descriptor $batch -Phase $Phase -RunAttempt $RunAttempt -ExpectedCommit $ExpectedCommit
 

@@ -146,6 +146,24 @@ function Resolve-CiStateOutcome {
     return $result
 }
 
+function Resolve-CiPersistedState {
+    param([Parameter(Mandatory)][string]$Repository, [string]$SourceBranch = 'main')
+    $record = Read-CiState $Repository -SourceBranch $SourceBranch
+    if (-not $record.state) {
+        return @{ Kind = 'Idle'; head = $record.head; state = $null }
+    }
+    if ($record.state.outcome -ne 'running') {
+        return @{ Kind = 'Terminal'; head = $record.head; state = $record.state }
+    }
+    $state = Resolve-CiStateOutcome $record.state
+    if ($state.outcome -eq 'running') {
+        return @{ Kind = 'LiveRunActive'; head = $record.head; state = $state }
+    }
+    $recoveredHead = Write-CiState $Repository $state $record.head
+    Write-Host "Recovered ended native run $($state.runId) as $($state.outcome) on $SourceBranch."
+    return @{ Kind = 'DeadRunRecovered'; head = $recoveredHead; state = $state }
+}
+
 function Set-CiQualificationStatus {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Commit,
@@ -178,9 +196,9 @@ function Invoke-CiCoordinator {
     param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$RunId)
     $candidate = New-CiInputDescriptor $Root
     if ($env:GITHUB_REPOSITORY -cne $candidate.repository -or $env:GITHUB_REF -cne 'refs/heads/main') { throw 'Main coordination is restricted to this repository default branch.' }
-    $record = Read-CiState $candidate.repository
-    $state = if ($record.state) { Resolve-CiStateOutcome $record.state } else { $null }
-    if ($state -and $state.nativeDigest -ceq $candidate.nativeDigest) {
+    $record = Resolve-CiPersistedState $candidate.repository
+    $state = $record.state
+    if ($record.Kind -ne 'Idle' -and $state.nativeDigest -ceq $candidate.nativeDigest) {
         $status = switch ($state.outcome) { 'succeeded' { 'success' }; 'running' { 'pending' }; default { 'failure' } }
         Set-CiQualificationStatus $candidate.repository $candidate.commit $status "Native inputs unchanged; original outcome: $($state.outcome)." ([string]$state.runId)
         Write-Host "Retained native qualification from run $($state.runId): $($state.outcome). No native work dispatched."
@@ -219,8 +237,8 @@ function Invoke-CiAdmission {
         $candidate.sourceBranch = $sourceBranch
     }
     $head = Get-CiReleaseBranchHead $candidate.repository $sourceBranch
-    $record = Read-CiState $candidate.repository -SourceBranch $sourceBranch
-    $state = if ($record.state) { Resolve-CiStateOutcome $record.state } else { $null }
+    $record = Resolve-CiPersistedState $candidate.repository -SourceBranch $sourceBranch
+    $state = $record.state
     $decision = Get-CiAdmissionDecision $candidate $state $head $true -Retry:$Retry
     if ($decision.action -ne 'admit') {
         if ($decision.action -eq 'retain') {
@@ -242,9 +260,6 @@ function Invoke-CiAdmission {
         }
         if ((Get-CiMainHead $candidate.repository) -cne $Commit) { throw 'Main moved at the admission boundary.' }
     }
-    if ($state -and $record.state.outcome -cne $state.outcome) {
-        $record.head = Write-CiState $candidate.repository $state $record.head
-    }
     $candidate.runId = $RunId
     $candidate.outcome = 'running'
     $candidate.admittedAt = [DateTimeOffset]::UtcNow.ToString('o')
@@ -261,7 +276,10 @@ function Complete-CiBatch {
         [ValidateSet('succeeded','failed','cancelled')][string]$Outcome)
     $sourceBranch = $Descriptor['sourceBranch'] ?? 'main'
     $record = Read-CiState $Descriptor.repository -SourceBranch $sourceBranch
-    if (-not $record.state -or $record.state.runId -cne $Descriptor.runId -or $record.state.nativeDigest -cne $Descriptor.nativeDigest) { throw 'Batch completion cannot overwrite another admitted run.' }
+    if (-not $record.state -or $record.state.runId -cne $Descriptor.runId -or
+        $record.state.commit -cne $Descriptor.commit -or $record.state.nativeDigest -cne $Descriptor.nativeDigest) {
+        throw 'Batch completion cannot overwrite another admitted run or source.'
+    }
     $state = $record.state
     $state.outcome = $Outcome
     $state.finishedAt = [DateTimeOffset]::UtcNow.ToString('o')

@@ -115,11 +115,11 @@ jobs:
           }
           if ($failed) { throw 'One or more compiler-free PR rechecks failed.' }
   coordinate:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: RedSalamanders/.github/.github/workflows/coordinate.yml@@ENGINE@
     with:
       engine_ref: @ENGINE@
     permissions:
-      contents: read
+      contents: write
       statuses: write
       actions: write
