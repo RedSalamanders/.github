@@ -389,6 +389,23 @@ function Complete-TestRunEvidenceAfterFailure {
     }
 }
 
+function Enter-TestRunEvidencePublicationLock([string] $Path, [int] $TimeoutMilliseconds = 10000) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try { return [TestRunEvidenceV3.Native]::Lock($Path) }
+        catch {
+            $failure = $_.Exception.GetBaseException()
+            # ERROR_SHARING_VIOLATION is the result of another writer holding the lock.
+            if ($failure -isnot [ComponentModel.Win32Exception] -or $failure.NativeErrorCode -ne 32) { throw }
+            $remaining = $TimeoutMilliseconds - $timer.ElapsedMilliseconds
+            if ($remaining -le 0) {
+                throw [TimeoutException]::new("Timed out waiting for evidence publication lock: $Path", $failure)
+            }
+            Start-Sleep -Milliseconds ([Math]::Min(50, $remaining))
+        }
+    }
+}
+
 function Publish-TestRunEvidenceReceipt {
     <# .SYNOPSIS Records a receipt in the run and publishes its compatibility copy at .build/reports/<Name>, preserving the previous copy in the run. #>
     [CmdletBinding()]
@@ -402,7 +419,7 @@ function Publish-TestRunEvidenceReceipt {
     $publication = $null
     try {
         # Serialize only the small compatibility view. Runs and their payloads never share writable output.
-        $publication = [TestRunEvidenceV3.Native]::Lock((Join-Path $reports '.evidence-publication.lock'))
+        $publication = Enter-TestRunEvidencePublicationLock (Join-Path $reports '.evidence-publication.lock')
         $latest = Join-Path $reports $Name
         if (Test-Path -LiteralPath $latest) {
             $file = [TestRunEvidenceV3.Native]::Pin($latest, $false)

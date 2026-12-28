@@ -876,6 +876,60 @@ if ($IsWindows) {
         Require (($streams.Name -join '|') -ceq ('::$DATA|:B:$DATA|:_:$DATA|:a:$DATA|:' + $accented + ':$DATA')) 'Evidence streams are not in ordinal order.'
     }
 
+    Case 'evidence publication waits for a competing writer and retains both receipts' {
+        $product = New-Product 'evidence-publication'
+        $modulePath = Join-Path $engineRoot 'Tools/Modules/Ci.TestRunEvidence.psm1'
+        $module = Import-Module $modulePath -Force -PassThru
+        $first = Start-TestRunEvidence -Repository $product.Root -Context @{}
+        $second = $null
+        try {
+            $name = 'fixture-suites.json'
+            Publish-TestRunEvidenceReceipt -Run $first -Name $name -Receipt @{ writer = 'first' }
+            $reports = Join-Path $product.Root '.build/reports'
+            $latest = Join-Path $reports $name
+            $prior = [IO.File]::ReadAllText($latest)
+            $lockPath = Join-Path $reports '.evidence-publication.lock'
+            $second = Start-TestRunEvidence -Repository $product.Root -Context @{}
+            $archive = Join-Path $second.Path $name
+            $worker = [powershell]::Create()
+            try {
+                $held = [TestRunEvidenceV3.Native]::Lock($lockPath)
+                try {
+                    [void](Refuses {
+                        & $module { param($Path) Enter-TestRunEvidencePublicationLock $Path 100 } $lockPath
+                    } 'Timed out waiting for evidence publication lock')
+                    [void]$worker.AddScript({
+                        param($ModulePath, $Run, $Name)
+                        $ErrorActionPreference = 'Stop'
+                        Import-Module $ModulePath
+                        Publish-TestRunEvidenceReceipt -Run $Run -Name $Name -Receipt @{ writer = 'second' }
+                    }).AddArgument($modulePath).AddArgument($second).AddArgument($name)
+                    $pending = $worker.BeginInvoke()
+                    $admission = [Diagnostics.Stopwatch]::StartNew()
+                    while (-not [IO.File]::Exists($archive) -and -not $pending.IsCompleted -and $admission.Elapsed.TotalSeconds -lt 10) {
+                        Start-Sleep -Milliseconds 25
+                    }
+                    Require ([IO.File]::Exists($archive)) 'The second writer did not reach compatibility publication.'
+                    Require (-not $pending.AsyncWaitHandle.WaitOne(500)) 'Compatibility publication did not wait for the held lock.'
+                    Require ([IO.File]::ReadAllText($latest) -ceq $prior) 'A waiting writer changed the compatibility receipt.'
+                } finally { $held.Dispose() }
+
+                Require ($pending.AsyncWaitHandle.WaitOne(15000)) 'Compatibility publication did not finish after release.'
+                [void]$worker.EndInvoke($pending)
+                Require (-not $worker.HadErrors) 'The waiting writer failed to publish.'
+            } finally { $worker.Dispose() }
+            $preserved = @(Get-ChildItem -LiteralPath (Join-Path $second.Path 'previous-receipts') -File)
+            Require ($preserved.Count -eq 1 -and [IO.File]::ReadAllText($preserved[0].FullName) -ceq $prior) 'The previous compatibility receipt was lost.'
+            Require ([IO.File]::ReadAllText($latest) -ceq [IO.File]::ReadAllText($archive) -and
+                (Get-Content -LiteralPath $latest -Raw | ConvertFrom-Json).writer -ceq 'second') 'The second compatibility receipt was not published.'
+            Complete-TestRunEvidence -Run $second -Passed $true
+            Complete-TestRunEvidence -Run $first -Passed $true
+        } finally {
+            if ($second -and -not $second.Closed) { Complete-TestRunEvidence -Run $second -Passed $false }
+            if (-not $first.Closed) { Complete-TestRunEvidence -Run $first -Passed $false }
+        }
+    }
+
     Case 'evidence capture refuses while a watched test executable runs from .build, and records a run otherwise' {
         $product = New-Product 'evidence'
         Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.TestRunEvidence.psm1') -Force
@@ -883,6 +937,9 @@ if ($IsWindows) {
         Put $product.Root '.build/test-artifacts/result.txt' 'first'
         $run = Start-TestRunEvidence -Repository $product.Root -Context @{ fixture = 'scoped' } -CaptureNativeArtifacts
         Require ($run.State -ceq 'Active' -and -not $run.Closed) 'New run did not open in Active state.'
+        $artifactLock = Join-Path $product.Root '.build/test-artifacts.lock'
+        $sharingFailure = [ComponentModel.Win32Exception]::new(32).Message.TrimEnd('.') + ': ' + $artifactLock
+        [void](Refuses { Start-TestRunEvidence -Repository $product.Root -Context @{} -CaptureNativeArtifacts } ([regex]::Escape($sharingFailure)))
         Publish-TestRunEvidenceReceipt -Run $run -Name 'fixture-suites.json' -Receipt ([ordered]@{ passed = $true })
         Complete-TestRunEvidence -Run $run -Passed $true
         Require ($run.State -ceq 'Completed' -and $run.Closed) 'Verified pass did not close as Completed.'
@@ -924,6 +981,7 @@ if ($IsWindows) {
     Skip 'profile failure evidence preserves old dumps and binds current dumps to the selected image bytes' 'Windows file identity APIs'
     Skip 'evidence requires a fully qualified local directory and preserves Win32 failure reasons' 'Windows file identity APIs'
     Skip 'evidence records preserve ordinal names, invariant UTC IDs and zero or one entry arrays' 'Windows file identity APIs'
+    Skip 'evidence publication waits for a competing writer and retains both receipts' 'Windows file identity APIs'
     Skip 'evidence capture refuses while a watched test executable runs from .build, and records a run otherwise' 'Windows file identity APIs'
 }
 

@@ -324,15 +324,53 @@ Assert-Equal $firstCommit (Resolve-CiCommit $older HEAD)
 Assert-Equal '{"baseline":1}' ((Invoke-CiGit $older @('cat-file','blob','HEAD:versions/baseline.json')).stdout.Trim())
 Write-Host "PASS partial checkout completion restores pinned offline port metadata. Evidence at $fixture"
 
+$retainedStage = Join-Path $product '.build/~v-retained'
+[void][IO.Directory]::CreateDirectory($retainedStage)
+$retainedFile = Join-Path $retainedStage 'retain.txt'
+[IO.File]::WriteAllText($retainedFile, 'separate staged attempt')
+$stagedBefore = @(Get-ChildItem -LiteralPath (Join-Path $product '.build') -Directory -Filter '~v*' | Sort-Object Name | ForEach-Object Name) -join ','
+
 $missing = $pin.Clone()
 $missing.Path = Join-Path $product '.build/missing-pin'
 $missing.Commit = 'a' * 40
-$stagedBefore = @(Get-ChildItem -LiteralPath (Join-Path $product '.build') -Directory -Filter '~v*').Count
 Assert-Refused { Initialize-CiVcpkgCheckout @missing } 'failed (128)'
 Assert-Equal $false ([IO.Directory]::Exists($missing.Path))
-$stagedAfter = @(Get-ChildItem -LiteralPath (Join-Path $product '.build') -Directory -Filter '~v*').Count
-Assert-Equal ($stagedBefore + 1) $stagedAfter
-Write-Host 'PASS unavailable pin retains the staged attempt and leaves the destination unpublished'
+$stagedAfter = @(Get-ChildItem -LiteralPath (Join-Path $product '.build') -Directory -Filter '~v*' | Sort-Object Name | ForEach-Object Name) -join ','
+Assert-Equal $stagedBefore $stagedAfter
+
+$unavailable = $pin.Clone()
+$unavailable.Path = Join-Path $product '.build/unavailable-origin'
+$unavailable.Repository = [uri]::new((Join-Path $fixture 'missing source')).AbsoluteUri
+Assert-Refused { Initialize-CiVcpkgCheckout @unavailable } 'failed (128)'
+Assert-Equal $false ([IO.Directory]::Exists($unavailable.Path))
+$stagedAfter = @(Get-ChildItem -LiteralPath (Join-Path $product '.build') -Directory -Filter '~v*' | Sort-Object Name | ForEach-Object Name) -join ','
+Assert-Equal $stagedBefore $stagedAfter
+Assert-Equal 'separate staged attempt' ([IO.File]::ReadAllText($retainedFile))
+
+$missing.Commit = $secondCommit
+Initialize-CiVcpkgCheckout @missing
+Assert-Equal $secondCommit (Resolve-CiCommit $missing.Path HEAD)
+Write-Host 'PASS failed clone and pin selection clean up only the owned stage, and the same destination can be retried'
+
+$cleanupStage = Assert-CiContainedPath -Root $product -Path (Join-Path $product '.build/~v-link-fixture')
+$linkTarget = Assert-CiContainedPath -Root $product -Path (Join-Path $product '.build/separate-link-target')
+[void][IO.Directory]::CreateDirectory($cleanupStage)
+[void][IO.Directory]::CreateDirectory($linkTarget)
+$inside = Join-Path $cleanupStage 'readonly.txt'
+$outside = Join-Path $linkTarget 'preserve.txt'
+[IO.File]::WriteAllText($inside, 'owned staging bytes')
+[IO.File]::WriteAllText($outside, 'separate bytes')
+[IO.File]::SetAttributes($inside, [IO.FileAttributes]::ReadOnly)
+[IO.File]::SetAttributes($outside, [IO.FileAttributes]::ReadOnly)
+$null = New-Item -ItemType $linkKind -Path (Join-Path $cleanupStage 'link') -Target $linkTarget
+& (Get-Module Ci.VcpkgCheckout) {
+    param([string]$Path)
+    Remove-CiVcpkgCheckoutStage ([IO.DirectoryInfo]::new($Path))
+} (Assert-CiContainedPath -Root $product -Path $cleanupStage)
+Assert-Equal $false ([IO.Directory]::Exists($cleanupStage))
+Assert-Equal 'separate bytes' ([IO.File]::ReadAllText($outside))
+Assert-Equal $true (Get-Item -LiteralPath $outside).IsReadOnly
+Write-Host 'PASS stage cleanup removes read-only files and unlinks directories without visiting their targets'
 
 $deep = $pin.Clone()
 $deepParent = Join-Path $product '.build/nested'

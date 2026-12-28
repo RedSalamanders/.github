@@ -117,8 +117,10 @@ existing target triplet, registry and cache policy. A product that already relie
 for buildtrees, packages and downloads locations selects `-UseDefaultStorage`. It accepts custom triplet
 file names. The install root and generated triplet overlay require explicit managed paths.
 The common checkout helper restores the declared full Git pin under `.build/`. It
-stages new checkouts at a short path under the build root, publishes after verification,
-refuses local changes and foreign origins,
+stages new checkouts at a short path under the build root and publishes after verification.
+If cloning, pin verification, or publication fails, it removes that attempt's owned stage.
+Cleanup stays inside that stage and never follows links. A cleanup failure names the retained
+stage and preserves the original error. The helper refuses local changes and foreign origins
 and completes older shallow or partial clones under their existing checkout.
 The Windows bootstrap helper verifies the tool commit, retains the product's plain
 commit marker and reuses a matching executable. It invalidates the marker before
@@ -296,6 +298,12 @@ are the durable evidence.
 The evidence root must be a fully qualified local directory below its drive root. Run IDs use the UTC Gregorian
 calendar. Payload paths and alternate data stream names are compared in ordinal order. Inventories and receipt
 arrays retain their shape with zero or one entry. Win32 failures include the operating system's reason and path.
+
+`Publish-TestRunEvidenceReceipt` saves the run's receipt before acquiring `.build/reports/.evidence-publication.lock`
+for the compatibility copy. Only a Win32 sharing violation on this lock retries, for a bounded wait of ten seconds.
+Other lock errors fail immediately. A wait that expires reports the lock path and preserves the per-run receipt and
+the previous compatibility copy. The native artifact capture lease at `.build/test-artifacts.lock` still fails
+immediately on contention.
 
 Products whose test suites write `.build/<platform>/<configuration>/FailureEvidence` declare `profileFailureImages`
 in the scope manifest. A capture with that profile moves prior and current failure output into its run. Prior output
