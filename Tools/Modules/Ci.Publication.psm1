@@ -75,23 +75,108 @@ function Assert-CiReleaseAsset {
     if((Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant() -cne $Expected.sha256){throw 'Published ZIP bytes differ from qualification.'}
 }
 
+function Resolve-CiReleaseTagState {
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Tag,
+        [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit)
+    $ref = Invoke-CiApi "repos/$Repository/git/ref/tags/$([uri]::EscapeDataString($Tag))" -AllowNotFound
+    if ($null -eq $ref) {
+        return [pscustomobject]@{ Kind = 'Missing' }
+    }
+    if ($ref.ref -cne "refs/tags/$Tag") { throw 'GitHub returned a different release tag ref.' }
+
+    $target = $ref.object
+    $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    while ($target.type -ceq 'tag') {
+        $tagObjectId = [string]$target.sha
+        if ($tagObjectId -cnotmatch '^[a-f0-9]{40}$' -or -not $visited.Add($tagObjectId)) {
+            throw 'Invalid annotated release tag chain.'
+        }
+        $tagObject = Invoke-CiApi "repos/$Repository/git/tags/$tagObjectId"
+        if ($tagObject.sha -cne $tagObjectId) { throw 'GitHub returned a different annotated tag object.' }
+        $target = $tagObject.object
+    }
+    if ($target.type -ceq 'commit' -and $target.sha -ceq $ExpectedCommit) {
+        return [pscustomobject]@{ Kind = 'MatchesTargetCommit' }
+    }
+    return [pscustomobject]@{ Kind = 'ConflictWrongCommit' }
+}
+
+function Find-CiReleaseByTag {
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Tag, [switch]$PublicOnly)
+    $release = Invoke-CiApi "repos/$Repository/releases/tags/$([uri]::EscapeDataString($Tag))" -AllowNotFound
+    if ($null -ne $release -or $PublicOnly) { return $release }
+
+    # The by-tag endpoint serves published releases. The publisher can also see drafts in the release list.
+    $pageNumber = 1
+    do {
+        $response = Invoke-CiApi "repos/$Repository/releases?per_page=100&page=$pageNumber"
+        $page = @($response)
+        foreach ($candidate in $page) {
+            if ($null -ne $candidate -and $candidate.tag_name -ceq $Tag) {
+                if ($null -ne $release) { throw 'Multiple GitHub releases have this version tag.' }
+                $release = $candidate
+            }
+        }
+        $pageNumber++
+    } while ($page.Count -eq 100)
+    return $release
+}
+
+function Resolve-CiGitHubReleaseState {
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Tag,
+        [Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][string]$Marker, [switch]$PublicOnly)
+    $release = Find-CiReleaseByTag $Repository $Tag -PublicOnly:$PublicOnly
+    $tagState = Resolve-CiReleaseTagState $Repository $Tag $Commit
+    if ($tagState.Kind -ceq 'ConflictWrongCommit') {
+        return [pscustomobject]@{ Kind = 'TagConflict'; Release = $release; Reason = 'Existing version tag targets different source.' }
+    }
+    if ($null -eq $release) {
+        return [pscustomobject]@{ Kind = 'Missing'; Release = $null }
+    }
+    if (-not ([string]$release.body).Contains($Marker)) {
+        throw 'Existing release has different or absent source/engine provenance; no overwrite is allowed.'
+    }
+    if ($release.draft) {
+        return [pscustomobject]@{ Kind = 'DraftResumable'; Release = $release }
+    }
+    if ($tagState.Kind -cne 'MatchesTargetCommit') {
+        return [pscustomobject]@{ Kind = 'TagConflict'; Release = $release; Reason = 'Published release is missing its qualified version tag.' }
+    }
+    return [pscustomobject]@{ Kind = 'PublishedVerified'; Release = $release }
+}
+
 function Publish-CiGitHubRelease {
     [CmdletBinding()]
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Plan,[switch]$RequireExisting,[switch]$Anonymous,[string]$EligibilityRoot='')
     Assert-CiApplicationPublication $Plan.project
     if($EligibilityRoot){Assert-CiPublicationCurrent -Root $EligibilityRoot -Plan $Plan}
-    $repo=$Plan.project.repository;$tag=$Plan.tag
-    $release=Invoke-CiApi "repos/$repo/releases/tags/$tag" -AllowNotFound
-    $marker="Source: $($Plan.batch.commit)`nEngine: $($Plan.batch.engine.ref)`nNative inputs: $($Plan.batch.nativeDigest)"
-    $ref=Invoke-CiApi "repos/$repo/git/ref/tags/$tag" -AllowNotFound
-    if($ref -and ($ref.object.type -cne 'commit' -or $ref.object.sha -cne $Plan.batch.commit)){throw 'Existing version tag targets different source.'}
-    if(-not $release){
-        if($RequireExisting){throw 'Publish the qualified GitHub ZIP release before requesting winget.'}
-        $body=$marker+"`n`nQualified run: https://github.com/$repo/actions/runs/$($Plan.batch.runId)`n`n"+
-            (($Plan.assets|ForEach-Object{"$($_.file): SHA256 $($_.sha256)"}) -join "`n")
-        $release=Invoke-CiApi "repos/$repo/releases" -Method POST -Body @{tag_name=$tag;target_commitish=$Plan.batch.commit;name=$tag;body=$body;draft=$true;prerelease=$false}
-    }elseif(-not ([string]$release.body).Contains($marker)){throw 'Existing release has different or absent source/engine provenance; no overwrite is allowed.'}
-    if ($release.draft -and $release.target_commitish -cne $Plan.batch.commit) {
+    $repo = $Plan.project.repository
+    $tag = $Plan.tag
+    $commit = $Plan.batch.commit
+    $marker = "Source: $commit`nEngine: $($Plan.batch.engine.ref)`nNative inputs: $($Plan.batch.nativeDigest)"
+    $state = Resolve-CiGitHubReleaseState $repo $tag $commit $marker -PublicOnly:$RequireExisting
+    $release = $state.Release
+    switch -CaseSensitive ($state.Kind) {
+        'TagConflict' { throw $state.Reason }
+        'Missing' {
+            if ($RequireExisting) { throw 'Publish the qualified GitHub ZIP release before requesting winget.' }
+            $body = $marker + "`n`nQualified run: https://github.com/$repo/actions/runs/$($Plan.batch.runId)`n`n" +
+                (($Plan.assets | ForEach-Object { "$($_.file): SHA256 $($_.sha256)" }) -join "`n")
+            $release = Invoke-CiApi "repos/$repo/releases" -Method POST -Body @{
+                tag_name = $tag; target_commitish = $commit; name = $tag; body = $body; draft = $true; prerelease = $false
+            }
+            if ($release.draft -cne $true) { throw 'GitHub did not create an unpublished release draft.' }
+        }
+        'DraftResumable' {
+            if ($RequireExisting) { throw 'winget requires a public, published ZIP release.' }
+        }
+        'PublishedVerified' {}
+        default { throw "Unexpected GitHub release state '$($state.Kind)'." }
+    }
+    if ($release.tag_name -cne $tag -or $release.draft -isnot [bool] -or $release.id -notmatch '^[1-9][0-9]*$') {
+        throw 'GitHub release identity does not match the requested version.'
+    }
+    if ($release.draft -and $release.target_commitish -cne $commit) {
         throw 'Existing draft targets different source.'
     }
     $expectedNames=@($Plan.assets.file)
@@ -105,20 +190,31 @@ function Publish-CiGitHubRelease {
             }else{Assert-CiReleaseAsset $existing[0] $expected $repo $tag $Plan.directory -Anonymous:$Anonymous}
             continue
         }
-        if(-not $release.draft -or $RequireExisting){throw 'Existing public release is incomplete; no replacement or hidden rebuild is allowed.'}
+        if(-not $release.draft){throw 'Existing public release is incomplete; no replacement or hidden rebuild is allowed.'}
         $upload="https://uploads.github.com/repos/$repo/releases/$($release.id)/assets?name=$([uri]::EscapeDataString($expected.file))"
         $asset=Invoke-RestMethod -Uri $upload -Method POST -Headers @{Authorization=('Bearer '+$env:GH_TOKEN);Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2026-03-10'} -InFile $expected.path -ContentType 'application/zip' -TimeoutSec 600
         if($asset.name -cne $expected.file -or $asset.digest -cne ('sha256:'+$expected.sha256)){throw 'Uploaded ZIP digest differs; retained draft must be reviewed.'}
     }
     if($release.draft){
-        if($RequireExisting){throw 'winget requires a public, published ZIP release.'}
         if($EligibilityRoot){Assert-CiPublicationCurrent -Root $EligibilityRoot -Plan $Plan}
-        $releaseSettings = @{draft=$false}
+        $tagState = Resolve-CiReleaseTagState $repo $tag $commit
+        if ($tagState.Kind -ceq 'Missing') {
+            $null = Invoke-CiApi "repos/$repo/git/refs" -Method POST -Body @{ ref = "refs/tags/$tag"; sha = $commit }
+            $tagState = Resolve-CiReleaseTagState $repo $tag $commit
+        }
+        if ($tagState.Kind -cne 'MatchesTargetCommit') {
+            throw 'Release draft retained because its tag could not be verified against the qualified commit.'
+        }
+        $releaseSettings = @{ draft = $false; tag_name = $tag; target_commitish = $commit }
         if ($Plan.batch['sourceBranch']) { $releaseSettings.make_latest = 'false' }
         $release=Invoke-CiApi "repos/$repo/releases/$($release.id)" -Method PATCH -Body $releaseSettings
+        if ($release.tag_name -cne $tag -or $release.draft -cne $false) {
+            throw 'GitHub did not publish the requested version tag.'
+        }
     }
-    $ref=Invoke-CiApi "repos/$repo/git/ref/tags/$tag"
-    if($ref.object.type -cne 'commit' -or $ref.object.sha -cne $Plan.batch.commit){throw 'Version tag does not target qualified source.'}
+    if ((Resolve-CiReleaseTagState $repo $tag $commit).Kind -cne 'MatchesTargetCommit') {
+        throw 'Version tag does not target qualified source.'
+    }
     foreach($expected in $Plan.assets){
         $asset=@($release.assets|Where-Object name -ceq $expected.file)
         if($asset.Count -ne 1){throw 'Release did not retain exactly one of each qualified ZIP.'}
