@@ -447,9 +447,133 @@ Invoke-Case 'An ended workflow without a recorded qualification never recovers a
         Assert-Equal 'running' $state.outcome
     } finally { & $module { param($Original) Set-Item Function:script:Invoke-CiApi -Value $Original } $original }
 }
+Invoke-Case 'Coordinator and admission persist dead runs before retaining their outcome' {
+    $module = Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.GitHub.psm1') -PassThru
+    $original = & $module { (Get-Command Invoke-CiApi).ScriptBlock }
+    $root = New-Fixture 'coordinator-recovery'
+    $state = New-CiInputDescriptor $root
+    $state.runId = '42'
+    $state.outcome = 'running'
+    Write-FixtureFile $root 'README.md' 'This new commit changes only prose.'
+    $head = Save-Fixture $root 'Prose-only push'
+    Assert-True ($head -cne $state.commit)
+    Assert-Equal $state.nativeDigest (New-CiInputDescriptor $root).nativeDigest
+    $names = @('GITHUB_REPOSITORY','GITHUB_REF','GITHUB_RUN_ID')
+    $saved = @{}
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:GITHUB_REPOSITORY = $state.repository
+        $env:GITHUB_REF = 'refs/heads/main'
+        $env:GITHUB_RUN_ID = '77'
+        & $module {
+            param($State, $Head)
+            $script:fixtureState = $State
+            $script:fixtureSourceHead = $Head
+            $script:fixtureStateHead = 'd' * 40
+            $script:fixtureWrites = 0
+            $script:fixtureRun = @{ status = 'in_progress'; conclusion = $null }
+            $script:fixtureCalls = [Collections.Generic.List[object]]::new()
+            function script:Invoke-CiApi {
+                param($Route, $Method = 'GET', $Body, [switch]$AllowNotFound)
+                $script:fixtureCalls.Add(@{ route = $Route; method = $Method; body = $Body })
+                switch -Wildcard ($Route) {
+                    '*/git/ref/heads/ci-state' { return @{ object = @{ sha = $script:fixtureStateHead } } }
+                    '*/git/ref/heads/main' { return @{ object = @{ sha = $script:fixtureSourceHead } } }
+                    '*/contents/state.json?*' {
+                        $json = $script:fixtureState | ConvertTo-Json -Depth 20 -Compress
+                        return @{ encoding = 'base64'; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)) }
+                    }
+                    '*/actions/runs/77' {
+                        return @{ head_branch = 'main'; path = '.github/workflows/qualify.yml'; event = 'workflow_dispatch'; head_sha = $script:fixtureSourceHead }
+                    }
+                    '*/actions/runs/4?' { return $script:fixtureRun }
+                    '*/git/blobs' {
+                        $script:fixtureStagedState = $Body.content | ConvertFrom-Json -AsHashtable
+                        return @{ sha = 'a' * 40 }
+                    }
+                    '*/git/trees' { return @{ sha = 'b' * 40 } }
+                    '*/git/commits' {
+                        if ($Body.parents[0] -cne $script:fixtureStateHead) { throw 'Fixture requires the exact CI-state parent.' }
+                        return @{ sha = ($script:fixtureWrites + 1).ToString('x40') }
+                    }
+                    '*/git/refs/heads/ci-state' {
+                        if ($Method -cne 'PATCH' -or $Body.force) { throw 'Fixture requires a non-forced state update.' }
+                        ++$script:fixtureWrites
+                        $script:fixtureState = $script:fixtureStagedState
+                        $script:fixtureStateHead = $Body.sha
+                        return @{ object = @{ sha = $script:fixtureStateHead } }
+                    }
+                    '*/statuses/*' { return @{} }
+                    default { throw "Unexpected fixture API request $Method $Route." }
+                }
+            }
+        } $state $head
+        Invoke-CiCoordinator $root '76'
+        Assert-Equal 'pending' (& $module { $script:fixtureCalls[-1].body.state })
+        Assert-Equal 0 (& $module { $script:fixtureWrites })
+
+        & $module { $script:fixtureRun = @{ status = 'completed'; conclusion = 'success' } }
+        Invoke-CiCoordinator $root '76'
+        Assert-Equal 'failed' (& $module { $script:fixtureState.outcome })
+        Assert-Equal 'PATCH' (& $module { $script:fixtureCalls[-2].method })
+        Assert-Equal 'failure' (& $module { $script:fixtureCalls[-1].body.state })
+        Invoke-CiCoordinator $root '76'
+        Assert-Equal 1 (& $module { $script:fixtureWrites })
+
+        $admission = @{ Root = $root; Commit = $head; EngineRef = $state.engine.ref; RunId = '77'; Mode = 'manual' }
+        & $module {
+            $script:fixtureRun.conclusion = 'cancelled'
+            $script:fixtureState.runId = '43'
+            $script:fixtureState.outcome = 'running'
+        }
+        $retained = Invoke-CiAdmission @admission
+        Assert-Equal $false $retained.admitted
+        Assert-Equal 'retain' $retained.decision.action
+        Assert-Equal 'cancelled' (& $module { $script:fixtureState.outcome })
+        Assert-Equal 'PATCH' (& $module { $script:fixtureCalls[-2].method })
+        Assert-Equal 'failure' (& $module { $script:fixtureCalls[-1].body.state })
+
+        & $module {
+            $script:fixtureState.runId = '44'
+            $script:fixtureState.outcome = 'running'
+        }
+        $retry = Invoke-CiAdmission @admission -Retry
+        Assert-True $retry.admitted
+        Assert-Equal 4 (& $module { $script:fixtureWrites })
+        Assert-Equal $retry.stateHead (& $module { $script:fixtureStateHead })
+        Assert-Equal '77' (& $module { $script:fixtureState.runId })
+        Assert-Equal 'running' (& $module { $script:fixtureState.outcome })
+
+        $completion = Join-Path $engineRoot 'Tools/Complete-Batch.ps1'
+        Write-FixtureFile $root '.build/ci/batch.json' ($retry.descriptor | ConvertTo-Json -Depth 20)
+        $batchPath = Join-Path $root '.build/ci/batch.json'
+        Assert-Refused { & $completion -Descriptor $batchPath -Root $root -Outcome succeeded }
+        Assert-Equal 'failed' (& $module { $script:fixtureState.outcome })
+        Assert-Equal 'failure' (& $module { $script:fixtureCalls[-2].body.state })
+        Assert-Equal 5 (& $module { $script:fixtureWrites })
+
+        $retry.descriptor.commit = $state.commit
+        Write-FixtureFile $root '.build/ci/batch.json' ($retry.descriptor | ConvertTo-Json -Depth 20)
+        Assert-Refused { & $completion -Descriptor $batchPath -Root $root -Outcome cancelled }
+        Assert-Equal 5 (& $module { $script:fixtureWrites })
+    } finally {
+        & $module { param($Original) Set-Item Function:script:Invoke-CiApi -Value $Original } $original
+        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+}
 Invoke-Case 'API routes outside the reviewed repositories are refused before credential use' {
     Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.GitHub.psm1')
     Assert-Refused { Invoke-CiApi 'repos/untrusted/other/git/ref/heads/main' }
+}
+Invoke-Case 'The reusable coordinator and its caller scope state write permission to main pushes' {
+    foreach ($path in @('Templates/ci.yml','.github/workflows/coordinate.yml')) {
+        $text = Get-Content -LiteralPath (Join-Path $engineRoot $path) -Raw
+        $job = [regex]::Match($text, '(?ms)^  coordinate:\r?\n.*?(?=^  \S|\z)')
+        Assert-True $job.Success "Missing coordinate job in $path."
+        Assert-True ($job.Value.Contains("    if: github.event_name == 'push' && github.ref == 'refs/heads/main'"))
+        Assert-True ($job.Value -match '(?m)^    permissions:\r?\n      contents: write\r?$')
+        Assert-True ($text -match '(?m)^permissions:\r?\n  contents: read\r?$')
+    }
 }
 if ([OperatingSystem]::IsWindows()) {
     Invoke-Case 'Pinned formatter produces a narrow real patch and leaves the Git head unchanged' {
@@ -723,6 +847,7 @@ Invoke-Case 'Production and publication verify version 1 executed package smoke 
 }
 Invoke-Case 'The global test gate needs both architecture receipts from the same admitted run' {
     Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Artifacts.psm1')
+    Import-Module (Join-Path $engineRoot 'Tools/Modules/Ci.Candidate.psm1')
     $root=New-Fixture 'global-test-gate'
     $descriptor=@{repository='RedSalamanders/RedMonitor';commit=('a'*40);nativeDigest=('b'*64);runId='42'}
     foreach($platform in @('x64','ARM64')){
@@ -730,13 +855,33 @@ Invoke-Case 'The global test gate needs both architecture receipts from the same
             platform=$platform;role='ReleaseTest';passed=$true;discovered=6;executed=6;failed=0;unexpectedSkipped=0;
             countUnit='scenario';registered=6;expectedSkipped=0;assertionProbePassed=$true;artifacts=@(@{path='MonitorTest.exe';sha256=('c'*64)})}
         Write-FixtureFile $root "regression-$platform.json" ($receipt|ConvertTo-Json -Depth 8)
-        if($platform -eq 'x64'){Assert-Refused {Test-CiQualification $root $descriptor Regression}}
+        if ($platform -eq 'x64') {
+            Assert-Equal 'Incomplete' (Get-CiCandidateBatchVerdict $root $descriptor).Kind
+            Assert-Refused { Test-CiQualification $root $descriptor Regression }
+        }
     }
-    Assert-True (Test-CiQualification $root $descriptor Regression)
-    $path=Join-Path $root 'regression-ARM64.json'
-    $receipt=Get-Content $path -Raw|ConvertFrom-Json -AsHashtable
-    $receipt.runId='41'
-    Write-FixtureFile $root 'regression-ARM64.json' ($receipt|ConvertTo-Json -Depth 8)
+    Assert-Equal 'ReadyForProduction' (Get-CiCandidateBatchVerdict $root $descriptor -ExpectedCommit $descriptor.commit).Kind
+    Write-FixtureFile $root 'batch.json' ($descriptor | ConvertTo-Json -Depth 8)
+    $gate = Join-Path $engineRoot 'Tools/Test-Qualification.ps1'
+    & $gate -Directory $root -Phase Regression -ExpectedCommit $descriptor.commit
+    Assert-Equal 'SupersededByHead' (Get-CiCandidateBatchVerdict $root $descriptor -ExpectedCommit ('d' * 40)).Kind
+    Assert-Refused { & $gate -Directory $root -Phase Regression -ExpectedCommit ('d' * 40) }
+
+    $receipt.assertionProbePassed = $false
+    Write-FixtureFile $root 'regression-ARM64.json' ($receipt | ConvertTo-Json -Depth 8)
+    Assert-Equal 'BlockedFailedGate' (Get-CiCandidateBatchVerdict $root $descriptor).Kind
+    Assert-Refused { Test-CiQualification $root $descriptor Regression }
+
+    $receipt.assertionProbePassed = $true
+    $receipt.commit = 'd' * 40
+    Write-FixtureFile $root 'regression-ARM64.json' ($receipt | ConvertTo-Json -Depth 8)
+    Assert-Equal 'SupersededByHead' (Get-CiCandidateBatchVerdict $root $descriptor).Kind
+    Assert-Refused { Test-CiQualification $root $descriptor Regression }
+
+    $receipt.commit = $descriptor.commit
+    $receipt.runId = '41'
+    Write-FixtureFile $root 'regression-ARM64.json' ($receipt | ConvertTo-Json -Depth 8)
+    Assert-Equal 'BlockedFailedGate' (Get-CiCandidateBatchVerdict $root $descriptor).Kind
     Assert-Refused { Test-CiQualification $root $descriptor Regression }
 }
 Invoke-Case 'winget manifests carry schema headers, use the ZIP nested executable and reject SDK, missing licensing and unsafe paths' {

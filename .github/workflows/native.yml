@@ -235,10 +235,12 @@ jobs:
           name: admission
           path: evidence
       - shell: pwsh
-        run: ./.ci-engine/Tools/Test-Qualification.ps1 -Directory evidence -Phase Regression
+        env:
+          CI_ADMITTED_COMMIT: ${{ needs.admission.outputs.commit }}
+        run: ./.ci-engine/Tools/Test-Qualification.ps1 -Directory evidence -Phase Regression -ExpectedCommit $env:CI_ADMITTED_COMMIT
   production:
     needs: [admission, test-gate]
-    if: needs.admission.outputs.admitted == 'true'
+    if: needs.admission.outputs.admitted == 'true' && needs.test-gate.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -394,12 +396,8 @@ jobs:
           PRODUCTION: ${{ needs.production.result }}
         run: |
           $outcome = 'failed'
-          try {
-            if ($env:REGRESSION -eq 'success' -and $env:TEST_GATE -eq 'success' -and $env:PRODUCTION -eq 'success') {
-              ./.ci-engine/Tools/Test-Qualification.ps1 -Directory .build/ci/qualified -Descriptor .build/ci/batch.json -Phase Complete -RunAttempt $env:GITHUB_RUN_ATTEMPT
-              $outcome = 'succeeded'
-            } elseif ('cancelled' -in @($env:REGRESSION,$env:TEST_GATE,$env:PRODUCTION)) { $outcome = 'cancelled' }
-          } finally {
-            ./.ci-engine/Tools/Complete-Batch.ps1 -Descriptor .build/ci/batch.json -Root . -Outcome $outcome
-          }
+          if ($env:REGRESSION -eq 'success' -and $env:TEST_GATE -eq 'success' -and $env:PRODUCTION -eq 'success') {
+            $outcome = 'succeeded'
+          } elseif ('cancelled' -in @($env:REGRESSION,$env:TEST_GATE,$env:PRODUCTION)) { $outcome = 'cancelled' }
+          ./.ci-engine/Tools/Complete-Batch.ps1 -Descriptor .build/ci/batch.json -Root . -Outcome $outcome -RunAttempt $env:GITHUB_RUN_ATTEMPT
           if ($outcome -ne 'succeeded') { throw "Native qualification $outcome; retained evidence must be reviewed." }

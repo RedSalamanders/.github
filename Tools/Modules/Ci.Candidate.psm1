@@ -101,4 +101,40 @@ function Get-CiIntegrationCandidate {
     return $candidate
 }
 
-Export-ModuleMember -Function New-CiIntegrationCandidate,Assert-CiIntegrationCandidateCurrent,Get-CiIntegrationCandidate
+function Get-CiCandidateBatchVerdict {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Descriptor, [string]$ExpectedCommit = '')
+
+    if ($ExpectedCommit -and $Descriptor['commit'] -cne $ExpectedCommit) {
+        return @{ Kind = 'SupersededByHead'; Reason = 'The retained batch does not match the admitted source commit.' }
+    }
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        return @{ Kind = 'Incomplete'; Reason = 'The retained regression evidence directory is missing.' }
+    }
+    foreach ($platform in @('x64','ARM64')) {
+        $files = @(Get-ChildItem -LiteralPath $Directory -Recurse -Filter "regression-$platform.json" -File)
+        if ($files.Count -ne 1) {
+            return @{ Kind = 'Incomplete'; Reason = "Exactly one $platform regression receipt is required." }
+        }
+        try {
+            $receipt = Get-Content -LiteralPath $files[0].FullName -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+        } catch {
+            return @{ Kind = 'Incomplete'; Reason = "Could not read the $platform regression receipt. $($_.Exception.Message)" }
+        }
+        if ($receipt -isnot [System.Collections.IDictionary]) {
+            return @{ Kind = 'Incomplete'; Reason = "The $platform regression receipt must be a JSON object." }
+        }
+        if ($receipt['commit'] -and $receipt['commit'] -cne $Descriptor['commit']) {
+            return @{ Kind = 'SupersededByHead'; Reason = "The $platform regression receipt is for a different source commit." }
+        }
+        try {
+            $null = Test-CiRegressionReceipt $receipt $Descriptor $platform
+        } catch {
+            return @{ Kind = 'BlockedFailedGate'; Reason = "$platform regression receipt failed verification. $($_.Exception.Message)" }
+        }
+    }
+    return @{ Kind = 'ReadyForProduction'; Reason = 'Both architecture regression receipts passed for the admitted batch.' }
+}
+
+Export-ModuleMember -Function New-CiIntegrationCandidate,Assert-CiIntegrationCandidateCurrent,Get-CiIntegrationCandidate,Get-CiCandidateBatchVerdict

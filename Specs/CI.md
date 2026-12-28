@@ -158,6 +158,15 @@ The cheap main coordinator waits for five continuous quiet minutes. Superseded c
 
 Persistent state lives on the project's `ci-state` branch, outside product source. Atomic fast-forward ref updates retain the admitted input identity, commit, engine/policy, run and actual outcome. Concurrent sibling updates fail rather than overwrite. Identical admitted inputs retain their original success, running state or failure; documentation cannot trigger an automatic retry or hide a failure. A retry is explicit. Missing state is conservative and never fabricates qualification.
 
+The coordinator and admission share the same recovery of a recorded running batch.
+When GitHub confirms the admitted run ended without a recorded terminal outcome,
+they persist cancellation or failure against the captured state ref before using
+the outcome, including on prose-only pushes and admissions that retain the prior batch.
+An ended run with a successful workflow conclusion still requires a recorded qualification
+to count as success. Any new admission uses the recovered state revision as its parent.
+The generated caller and reusable coordinator grant contents write permission to
+the coordinator job for pushes to `main` so it can commit the recovery.
+
 ## Qualification and artifacts
 
 The [immutable dependency SDK storage contract](SDK_Cache.md) defines the new input-only cache foundation.
@@ -176,6 +185,16 @@ This metadata contract authenticates no workflow or transported bytes by itself 
 does not enable candidate integration, delegation or main adoption.
 
 Both architecture branches and required prerequisites must pass before either production Release job starts. Production outputs have clean test-disabled identity. Test snapshots remain immutable. Dependency cache reuse requires compatible compiler, SDK, CRT, architecture and dependency inputs; test object reuse cannot contaminate production.
+
+The regression gate binds the retained batch to the commit emitted by admission and
+requires exactly one verified receipt for each architecture. Its `CandidateBatchVerdict`
+permits production only for `ReadyForProduction`. `Incomplete` means the retained
+evidence is missing, ambiguous or unreadable. `SupersededByHead` means the retained
+batch or a receipt names a different source commit. `BlockedFailedGate` means a
+receipt failed regression validation. The admitted commit stays frozen as the branch
+advances. Before recording success, completion verifies the same verdict against its
+source checkout and verifies the production receipts and ZIP bytes. A verification
+error records failure for the owning admission.
 
 DxUi may hand off its Release static library and matching compiler PDB from successful regression to
 production within the same workflow run and attempt. The library's compile profile is identical in these
