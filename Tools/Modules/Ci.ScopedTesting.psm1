@@ -922,6 +922,24 @@ function Test-ScopedLeaseHandoff([string]$Key) {
     return $false
 }
 
+function Enter-ScopedNamedMutex([string]$Name) {
+    $mutex = [Threading.Mutex]::new($false, $Name)
+    $owned = $false
+    try {
+        try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if ($owned) { return $mutex }
+    } finally {
+        if (-not $owned) { $mutex.Dispose() }
+    }
+}
+
+function Exit-ScopedNamedMutexes([Threading.Mutex[]]$Mutexes) {
+    for ($index = $Mutexes.Count - 1; $index -ge 0; $index--) {
+        $mutex = $Mutexes[$index]
+        try { $mutex.ReleaseMutex() } finally { $mutex.Dispose() }
+    }
+}
+
 function Enter-ScopedProfileLease {
     <#
     .SYNOPSIS Takes the fail-fast lease of one checkout output folder and profile.
@@ -938,19 +956,27 @@ function Enter-ScopedProfileLease {
     if ($IsWindows) { $identity = $identity.ToUpperInvariant() }
     $key = Get-ScopedDigest (@($identity, $Platform, $Configuration) -join "`n")
     $processIdentity = Get-CiProcessCreationIdentity -ProcessId $PID
-    $mutex = [Threading.Mutex]::new($false, "Ci.ScopedProfile.$key")
-    $owned = $false
+    $name = "Ci.ScopedProfile.$key"
+    # Keep the former session-local mutex interlocked with older pinned runners in the same Windows session.
+    $names = if ($IsWindows) { @("Global\$name", $name) } else { @($name) }
+    $mutexes = [Collections.Generic.List[Threading.Mutex]]::new()
+    $lease = $null
     try {
-        try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
-    } catch { $mutex.Dispose(); throw }
-    if (-not $owned) {
-        $mutex.Dispose()
-        if (Test-ScopedLeaseHandoff $key) { return [pscustomobject]@{ Key = $key; Mutex = $null; Previous = $null; Nested = $true } }
-        throw "Another test operation owns this checkout and profile ($Platform $Configuration). Retry when it completes."
+        foreach ($mutexName in $names) {
+            $mutex = Enter-ScopedNamedMutex $mutexName
+            if ($null -eq $mutex) {
+                if (Test-ScopedLeaseHandoff $key) { return [pscustomobject]@{ Key = $key; Mutex = $null; Previous = $null; Nested = $true } }
+                throw "Another test operation owns this checkout and profile ($Platform $Configuration). Retry when it completes."
+            }
+            $mutexes.Add($mutex)
+        }
+        $previous = [Environment]::GetEnvironmentVariable((Get-ScopedLeaseVariable))
+        [Environment]::SetEnvironmentVariable((Get-ScopedLeaseVariable), "$key;$PID;$processIdentity")
+        $lease = [pscustomobject]@{ Key = $key; Mutex = $mutexes[0]; Mutexes = $mutexes.ToArray(); Previous = $previous; Nested = $false }
+        return $lease
+    } finally {
+        if ($null -eq $lease) { Exit-ScopedNamedMutexes $mutexes.ToArray() }
     }
-    $previous = [Environment]::GetEnvironmentVariable((Get-ScopedLeaseVariable))
-    [Environment]::SetEnvironmentVariable((Get-ScopedLeaseVariable), "$key;$PID;$processIdentity")
-    return [pscustomobject]@{ Key = $key; Mutex = $mutex; Previous = $previous; Nested = $false }
 }
 
 function Exit-ScopedProfileLease {
@@ -958,9 +984,9 @@ function Exit-ScopedProfileLease {
     [CmdletBinding()]
     param([AllowNull()][object]$Lease)
     if ($null -eq $Lease -or $Lease.Nested) { return }
-    try { $Lease.Mutex.ReleaseMutex() }
+    $mutexes = if ($Lease.PSObject.Properties['Mutexes']) { $Lease.Mutexes } else { @($Lease.Mutex) }
+    try { Exit-ScopedNamedMutexes $mutexes }
     finally {
-        $Lease.Mutex.Dispose()
         [Environment]::SetEnvironmentVariable((Get-ScopedLeaseVariable), $Lease.Previous)
     }
 }

@@ -91,7 +91,8 @@ separately, using the qualified commit and a fresh ref read before undrafting.
 4. **Slice S3 — SDK consumer lease metadata cleanup (`ISM-26c`, `7.6`)**:
    - Update `Close-CiPinnedSdkInput` in [Ci.SdkConsumer.psm1](../../../Tools/Modules/Ci.SdkConsumer.psm1) to remove the lease metadata `.json` inside `finally` after disposing the witness stream, and document the witness lifecycle in [SDK_Cache.md](../../SDK_Cache.md).
 5. **Slice S4 — Cross-repository Pattern D alignment & opt-in consumer pin bumps**:
-   - Coordinate shared Pattern D rules (`prContractClosure` + open-PR `headRefOid` verification, non-zero exit on mid-run file mutation, `Global\` mutexes with `ERROR_SHARING_VIOLATION` retry, staged atomic `.tmp` moves) with the six sibling `ExplicitStateMachines_2026-11-10.md` plans.
+   - Coordinate the six sibling plans with the current compiler-free PR policy. The shared scoped runner keeps native obligations local and returns a nonzero exit on mid-run input mutation. Isolated candidate diagnostics retain their exact-head checks under [Integration_Candidates.md](../../Integration_Candidates.md).
+   - Use a `Global\` Windows scoped profile mutex and keep the old name interlocked during pin adoption. The shared evidence publisher owns bounded sharing-violation retry and atomic receipt replacement.
    - Only after `RedSalamanders/.github` `main` checks pass, update `.ci/project.json` + `.github/workflows/*.yml` engine pins in each consumer via `Tools/Update-ProjectPin.ps1` in dedicated, explicitly authorized PRs.
 6. **Slice S5 — Evidence publication and vcpkg checkout recovery**
    - [RedXe Slice 6](https://github.com/RedSalamanders/RedXe/blob/3a11f9aa97cc336c7b354fc5e52bc78d5f1f71f7/Specs/Plans/WIP/ExplicitStateMachines_2026-11-10.md) moved the shared portion of `RX-SM-24` and failed checkout staging here. On engine base `c6658101`, [Ci.TestRunEvidence.psm1](../../../Tools/Modules/Ci.TestRunEvidence.psm1) acquired `.evidence-publication.lock` with one attempt. Add a bounded retry for Win32 sharing violations during compatibility receipt publication. Keep the artifact capture lease fail-fast.
@@ -117,6 +118,7 @@ pwsh -NoProfile -File ./Tests/Test-NativeToolchain.ps1
 - **S1 behavioral coverage.** `Test-Engine.ps1` checks durable recovery from both entry points, the state parent used by a retry, the coordinator's job-scoped permission, all four batch verdicts and refusal to record a successful batch without matching evidence.
 - **S2 behavioral coverage.** `Test-Engine.ps1` checks initial and late tag conflicts, creation and readback order, annotated tag resolution, and reuse of a public release.
 - **S3 behavioral coverage.** `Test-SdkCache.ps1` checks witness cleanup on both successful and failing close, and verifies that a second reader keeps its witness and blocks cache eviction until it closes.
+- **S4 engine coverage.** `Test-ScopedTesting.ps1` checks Windows global and legacy mutex contention and continued admission after both locks release.
 - **S5 behavioral coverage.** `Test-ScopedTesting.ps1` exercises actual Windows file sharing, and `Test-NativeToolchain.ps1` exercises failed clone and pin selection cleanup on Windows and Linux.
 - **Hosted PR gate**: `Shared CI engine` (`dependency-review`, `engine behavior (ubuntu-24.04)`, `engine behavior (windows-latest)`, `hosted winget`) passes green.
 
