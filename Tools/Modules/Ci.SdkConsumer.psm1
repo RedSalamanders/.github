@@ -38,6 +38,22 @@ function Get-CiSdkToolBinding {
     return $binding
 }
 
+function Close-CiSdkConsumerWitness {
+    param([Parameter(Mandatory)][Collections.IDictionary]$Witness,
+        [System.Management.Automation.ErrorRecord]$PrimaryError)
+    try {
+        $stream = $Witness.Stream
+        $path = $stream.Name
+        $stream.Dispose()
+        $directory = Assert-CiContainedPath $Witness.ProjectRoot (Join-Path $Witness.ProjectRoot '.build/sdk-leases')
+        $path = Assert-CiContainedPath $directory $path
+        [IO.File]::Delete($path)
+    } catch {
+        if ($null -eq $PrimaryError) { throw }
+        Write-Warning ('SDK witness cleanup also failed: ' + $_.Exception.Message)
+    }
+}
+
 function New-CiSdkConsumerWitness {
     param([string]$ProjectRoot,[string]$SdkRoot,[string]$Platform,[Collections.IDictionary]$ToolBinding=$null,
         [ValidateSet('QualifiedAbiV2','LocalUnpinnedAbiV1')][string]$Contract='QualifiedAbiV2',[string]$OutputRoot='')
@@ -55,8 +71,17 @@ function New-CiSdkConsumerWitness {
         $record.schemaVersion=3;$record.contract=$Contract;$record.role='LocalUnpinnedSdkCompilerLease';$record.outputRoot=$OutputRoot
     }
     $stream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
-    try{$bytes=[Text.UTF8Encoding]::new($false).GetBytes(($record|ConvertTo-Json -Compress));$stream.Write($bytes);$stream.Flush($true)}catch{$stream.Dispose();throw}
-    return @{Path=$path;Stream=$stream}
+    $witness = @{ Path = $path; Stream = $stream; ProjectRoot = $record.projectRoot }
+    try {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Compress))
+        $stream.Write($bytes)
+        $stream.Flush($true)
+    } catch {
+        $primary = $_
+        Close-CiSdkConsumerWitness $witness -PrimaryError $primary
+        throw $primary
+    }
+    return $witness
 }
 
 function Read-CiSdkConsumerLiveWitness {
@@ -207,6 +232,7 @@ function Open-CiPinnedSdkInput {
     $sdk=Import-Module (Join-Path $d.toolingRoot 'Tools/SdkInputStore.psm1') -PassThru
     $reader=& $sdk {param($r,$p,$s,$h,$e) Open-DxUiSdkInputBytes -Root $r -Platform $p -StoreRoot $s -ManifestSha256 $h -EngineRoot $e} $d.sourceRoot $Platform $d.storeRoot $d.manifestSha256 $d.storageEngineRoot
     if($null -eq $reader){return $null}
+    $witness=$null
     try{
         $witness=New-CiSdkConsumerWitness $ProjectRoot $reader.SdkRoot $Platform
         return [pscustomobject]@{Reader=$reader;Module=$sdk;Witness=$witness;Descriptor=$descriptorState;Closed=$false;
@@ -216,6 +242,7 @@ function Open-CiPinnedSdkInput {
                 storageEngineRef=$policy.storageEngineRef;storageEngineBytes=$policy.storageEngineContentIdentity}}
     }catch{
         $primary=$_
+        if($null -ne $witness){Close-CiSdkConsumerWitness $witness -PrimaryError $primary}
         try{& $sdk {param($r) Close-DxUiSdkInputBytes $r} $reader}catch{Write-Warning ('SDK close also failed: '+$_.Exception.Message)}
         throw $primary
     }
@@ -263,7 +290,7 @@ function Open-CiQualifiedPinnedSdkInput {
                 publicHeadersGitTree=$binding.Reference.publicHeadersGitTree;storageEngineRef=(Resolve-CiCommit $controller HEAD);storageEngineBytes=$controllerBytes}}
     }catch{
         $primary=$_
-        if($null -ne $witness){$witness.Stream.Dispose()}
+        if($null -ne $witness){Close-CiSdkConsumerWitness $witness -PrimaryError $primary}
         try{& $cache {param($e) Close-CiSdkCacheEntry $e} $entry}catch{Write-Warning ('Qualified SDK close also failed: '+$_.Exception.Message)}
         throw $primary
     }
@@ -304,7 +331,10 @@ function Close-CiPinnedSdkInput {
         else{& $InputBytes.Module {param($r) Close-DxUiSdkInputBytes $r} $InputBytes.Reader}
     }
     catch{if($null -eq $primary){$primary=$_}else{Write-Warning ('SDK integrity close also failed: '+$_.Exception.Message)}}
-    finally{$InputBytes.Witness.Stream.Dispose();$InputBytes.Closed=$true}
+    finally {
+        try { Close-CiSdkConsumerWitness $InputBytes.Witness -PrimaryError $primary }
+        finally { $InputBytes.Closed = $true }
+    }
     if($null -ne $primary){throw $primary}
 }
 

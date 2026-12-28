@@ -129,6 +129,95 @@ exit 3
         }
     }finally{Close-CiSdkCacheEntry $entry}
 }
+Case 'pinned consumer close removes its witness and preserves other active readers' {
+    $consumer = Import-Module (Join-Path $engine 'Tools/Modules/Ci.SdkConsumer.psm1') -PassThru
+    $projectRoot = Join-Path $root 'pinned-consumer'
+    $toolingRoot = Join-Path $root 'pinned-tooling'
+    $descriptor = Join-Path $projectRoot '.build/pinned-input.json'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $descriptor))
+    [void][IO.Directory]::CreateDirectory((Join-Path $toolingRoot 'Tools'))
+    $pinnedIdentity = $identity | ConvertTo-Json | ConvertFrom-Json -AsHashtable
+    $pinnedIdentity.environmentIdentity = '2' * 64
+    $pinnedEntry = Publish-CiSdkCacheEntry $store $pinnedIdentity $payload
+    [IO.File]::WriteAllText((Join-Path $toolingRoot 'identity.json'), ($pinnedIdentity | ConvertTo-Json))
+    [IO.File]::WriteAllText((Join-Path $toolingRoot 'Tools/SdkInputStore.psm1'), @'
+function Open-DxUiSdkInputBytes {
+    param($Root, $Platform, $StoreRoot, $ManifestSha256, $EngineRoot)
+    $cache = Import-Module (Join-Path $EngineRoot 'Tools/Modules/Ci.SdkCache.psm1') -PassThru
+    $identity = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../identity.json') -Raw | ConvertFrom-Json -AsHashtable
+    $entry = & $cache { param($s, $i, $d) Open-CiSdkCacheEntry $s $i $d } $StoreRoot $identity $ManifestSha256
+    return @{ Entry = $entry; Cache = $cache; SdkRoot = $entry.Payload; Identity = $identity }
+}
+function Close-DxUiSdkInputBytes {
+    param($Reader)
+    & $Reader.Cache { param($e) Close-CiSdkCacheEntry $e } $Reader.Entry
+}
+'@)
+    [IO.File]::WriteAllText($descriptor, (@{
+        schemaVersion = 1; role = 'LocalPinnedDependencyInput'; sourceCommit = $pinnedIdentity.sourceCommit
+        apiRevision = $pinnedIdentity.apiRevision; platform = 'x64'; sourceRoot = $toolingRoot
+        toolingRoot = $toolingRoot; storageEngineRoot = $engine; storeRoot = $store; manifestSha256 = $pinnedEntry.ManifestSha256
+    } | ConvertTo-Json))
+    $engineInputs = & $consumer {
+        param($EngineRoot)
+        @{ ref = (Resolve-CiCommit $EngineRoot HEAD); bytes = (Get-CiSdkCheckoutContentIdentity $EngineRoot) }
+    } $engine
+    $policy = @{
+        sources = @(@{ commit = $pinnedIdentity.sourceCommit; apiRevision = $pinnedIdentity.apiRevision; contentIdentity = $pinnedIdentity.sourceBytes })
+        toolingRef = '3' * 40; toolingContentIdentity = '4' * 64
+        storageEngineRef = $engineInputs.ref; storageEngineContentIdentity = $engineInputs.bytes
+    }
+    $previous = & $consumer {
+        @{ policy = (Get-Command Read-CiSdkProducerPolicy).ScriptBlock; checkouts = (Get-Command Assert-CiSdkProducerCheckouts).ScriptBlock }
+    }
+    $arguments = @{
+        ProjectRoot = $projectRoot; Descriptor = $descriptor; ExpectedSourceCommit = $pinnedIdentity.sourceCommit
+        ExpectedApiRevision = $pinnedIdentity.apiRevision; Platform = 'x64'; Configuration = 'Release'
+    }
+    $first = $null
+    $second = $null
+    try {
+        & $consumer {
+            param($FixturePolicy)
+            $script:pinnedConsumerFixturePolicy = $FixturePolicy
+            function script:Read-CiSdkProducerPolicy { $script:pinnedConsumerFixturePolicy }
+            function script:Assert-CiSdkProducerCheckouts { param($Request, $ToolingRoot, $SourceRoot, $StorageEngineRoot) }
+        } $policy
+        $first = Open-CiPinnedSdkInput @arguments
+        $second = Open-CiPinnedSdkInput @arguments
+        $leaseDirectory = Join-Path $projectRoot '.build/sdk-leases'
+        Check (@(Get-ChildItem -LiteralPath $leaseDirectory -Filter '*.json' -File).Count -eq 2) 'Expected two live witness files.'
+        Close-CiPinnedSdkInput $first
+        Check ($first.Closed -and -not $first.Witness.Stream.CanRead) 'First witness handle remained open.'
+        Check (-not [IO.File]::Exists($first.LeasePath)) 'First witness metadata remained after close.'
+        Check ([IO.File]::Exists($second.LeasePath)) 'Closing one reader removed another reader''s witness.'
+        Assert-CiSdkConsumerLease -ProjectRoot $projectRoot -LeasePath $second.LeasePath -SdkRoot $second.SdkRoot -Platform x64 -Configuration Release
+        Refuses { Move-CiSdkCacheEntryToQuarantine $store $pinnedIdentity $pinnedEntry.ManifestSha256 }
+        Refuses { Close-CiPinnedSdkInput $first }
+
+        [IO.File]::AppendAllText($descriptor, ' ')
+        $failure = $null
+        try { Close-CiPinnedSdkInput $second }
+        catch { $failure = $_.Exception.Message }
+        Check ($failure -ceq 'Independent SDK descriptor changed during the build.') "Expected the original integrity failure, received '$failure'."
+        Check ($second.Closed -and -not $second.Witness.Stream.CanRead) 'Integrity failure retained the witness handle.'
+        Check (@(Get-ChildItem -LiteralPath $leaseDirectory -Filter '*.json' -File).Count -eq 0) 'Closed readers left witness metadata.'
+        $quarantined = Move-CiSdkCacheEntryToQuarantine $store $pinnedIdentity $pinnedEntry.ManifestSha256
+        Check (Test-Path -LiteralPath $quarantined -PathType Container) 'Closed readers still blocked the cache writer.'
+    } finally {
+        foreach ($inputBytes in @($first, $second)) {
+            if ($null -ne $inputBytes -and -not $inputBytes.Closed) {
+                try { Close-CiPinnedSdkInput $inputBytes }
+                catch { Write-Warning ('Pinned SDK fixture close also failed: ' + $_.Exception.Message) }
+            }
+        }
+        & $consumer {
+            param($Original)
+            Set-Item Function:script:Read-CiSdkProducerPolicy -Value $Original.policy
+            Set-Item Function:script:Assert-CiSdkProducerCheckouts -Value $Original.checkouts
+        } $previous
+    }
+}
 Case 'source mutation during publish preserves staging and exposes no complete entry' {
     $module=Get-Module Ci.SdkCache
     $original=& $module {(Get-Command Get-CiSdkPayloadFiles).ScriptBlock}
